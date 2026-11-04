@@ -1,0 +1,14 @@
+/bin/
+/build/
+/.tmp/
+/logs/
+/dist/
+/config.json
+*.exe
+*.log
+*.test
+
+# 不得提交的本地文件
+AGENTS.md
+MEMORY.md
+.wpscomate
