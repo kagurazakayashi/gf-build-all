@@ -1,0 +1,271 @@
+# GF Build All — 面向 Go + Flutter 儲存庫的跨平台建置控制台
+
+[English](README.md) | [简体中文](README.zh-Hans.md) | **繁體中文** | [日本語](README.ja.md)
+
+GF Build All（`gf-build-all`）是一個單視窗、可攜的桌面程式，把 Go + Flutter 儲存庫裡散落的建置、執行與維護腳本收進一個圖形介面。它以子行程方式呼叫儲存庫現有的工具鏈 —— `go-build-all`、`flutter-build-all`、`go`、`dart`/`flutter`、`git`，並在內建控制台即時顯示輸出。它不修改任何被 Git 追蹤的檔案，不執行 `git add`/`commit`/`push`，也不存取任何線上服務。
+
+典型用法：把 `GFBuildAll.exe` 複製到例如 `P:\mt2\backend`（Go 後端 + Flutter Web 前端）這樣的儲存庫中，開啟專案，建置後端與前端，把 Web 產物部署到後端旁，啟動/停止後端服務，執行儲存庫腳本，並在同一個視窗裡檢視全部日誌。介面支援简体中文、繁體中文、英語、日語，可在執行時切換。
+
+![GF Build All — overview](docs/images/overview.png)
+![GF Build All — backend page](docs/images/backend.png)
+
+## 功能特色
+
+- **專案自動偵測** —— 一鍵辨識目標儲存庫（`go.mod`、`build.ini`、`go-build-all/`、`frontend/`、`frontend/build.ini`、`flutter-build-all/`、可執行腳本），維護最近專案清單，並在部分元件缺少時仍可作為純腳本執行器使用。
+- **後端快速建置** —— 帶建置標籤的 `go build` 與偵錯參數 `-gcflags=all=-N -l`，提供「快速建置並重新啟動」「快速建置 + 前端 Web 並重新啟動」等預設。
+- **後端發佈建置** —— 呼叫 `go-build-all` 建置一個或多個平台，可設定 jobs / analyze / l10n / CGO / 版本 / 輸出名稱；由於該工具會清空並重建 `bin/`，建置前會請求確認。
+- **前端建置** —— 呼叫 `flutter-build-all` 建置 Web、Windows、Linux、Android、macOS、iOS（目前主機不可用的平台會灰顯），支援選用圖示產生、Web `base href`、Web 字型嵌入、脫敏代理與多平台選擇。
+- **共用資源同步與 Web 部署** —— 把 `file/unit.json` 複製到前端資源目錄，並用 Web 建置產物替換 `internal/server/web_dist/`（產物缺少時建立 `embed_placeholder` 預留位置檔案，確保 Go `//go:embed` 仍可編譯）。
+- **Flutter 偵錯執行** —— 透過裝置選擇器與額外參數啟動 `flutter run`，並提供行式 stdin 通道用於 `r`（熱重載）、`R`（熱重新啟動）、`q`（結束）。
+- **執行後端服務** —— 可執行檔、工作目錄、啟動參數與環境變數；啟動 / 停止 / 重新啟動；先要求行程正常結束、逾時再強制結束整個行程樹的停止方式，結束代碼顯示，以及首次設定網址（`http://127.0.0.1:<port>/config`）辨識。
+- **腳本頁** —— 列出儲存庫根目錄、`frontend/`、`frontend/script/` 下的 `.bat`、`.sh`、`.ps1` 腳本，標記危險腳本（例如包含 `git reset --hard`）並強制二次確認，同時顯示目前平台可執行性。
+- **維護頁** —— 重現根目錄 `submodule_update` 流程：同步子模組 URL、更新子模組（可選 `--remote`）、解壓縮 `frontend/assets/fonts/font1.otf.xz`、缺少時 `flutter create` Web 平台、執行 `dart pub get`，並顯示 `git submodule status` 摘要。
+- **控制台** —— 每個任務一個分頁，stdout/stderr/系統訊息分色，解析 ANSI SGR，支援 UTF-8 / GB18030 解碼，搜尋可切換醒目提示或僅顯示相符行，自動捲動、複製按鈕（全部日誌 / 篩選結果）、儲存為 `.txt`，並依保留策略為每個任務寫入日誌檔。
+- **介面** —— 四語執行時切換、淺色 / 深色 / 跟隨系統主題、鍵盤快速鍵（`F1` 開啟快速鍵說明）。
+- **安裝到專案** —— 把正在執行的可執行檔複製到目標儲存庫，檢查目標是否被 Git 忽略，只警告而絕不修改 `.gitignore`，複製後驗證大小與雜湊。
+- **可攜設定** —— `config.json`、`options.json` 與 `logs/` 位於 exe 同目錄；目錄無法寫入時回退到使用者設定目錄，並在設定頁顯示回退原因。
+- **無視窗自檢** —— `--selftest` 不開啟視窗，輸出 JSON 自檢報告，供 CI 與 Linux 冒煙測試使用。
+
+## 環境需求
+
+### Windows
+
+- Windows 10 / 11 x64。
+- 從原始碼建置需要 Go 1.26 或更新版本。
+- GUI 技術堆疊相依於 cgo（Fyne 透過 cgo 使用 OpenGL）：需要 `CGO_ENABLED=1` 與可用的 mingw-w64 gcc，例如 MSYS2 提供的 `C:\tools\msys64\mingw64\bin`。
+- 中國大陸網路建議設定模組代理，例如 `GOPROXY=https://goproxy.cn,direct`。
+
+### Linux
+
+- Linux x64，需要 X11 桌面工作階段（已在 Xfce 上驗證）。
+- Go 1.26 或更新版本、`gcc`、`pkg-config`，以及 [docs/build.md](docs/build.md) 中列出的 GL / X11 開發套件；中文顯示建議安裝 Noto CJK 等 CJK 字型。
+- 需在目標平台原生建置：cgo 使 GUI 無法從 Windows 交叉編譯。
+
+### 目標儲存庫（選用）
+
+沒有專案時程式仍可啟動；建置與執行功能需要符合參考專案結構的儲存庫：
+
+```text
+<repo>/
+├── go.mod                  # 後端 module
+├── build.ini               # 後端建置參數（唯讀）
+├── go-build-all/           # 後端全平台建置工具（子模組）
+├── frontend/
+│   ├── build.ini           # 前端建置參數（唯讀）
+│   ├── flutter-build-all/  # 前端全平台建置工具（子模組）
+│   └── script/             # 輔助腳本
+```
+
+本 GUI 不內建這些工具、也不修改儲存庫；它只呼叫儲存庫既有的東西，並寫入被忽略的輸出目錄（`bin/`、`build/`、`frontend/bin/`、`internal/server/web_dist/`）。
+
+## 從原始碼建置
+
+### Windows（PowerShell）
+
+```powershell
+# 1) 加入 MSYS2 mingw-w64 工具鏈（為 cgo 提供 gcc）
+$env:PATH = "C:\tools\msys64\mingw64\bin;" + $env:PATH
+
+# 2) Windows 上 Fyne 需要 cgo
+$env:CGO_ENABLED = 1
+
+# 3) 選用：中國大陸模組代理
+$env:GOPROXY = "https://goproxy.cn,direct"
+
+# 4) 取得相依套件
+go mod tidy
+
+# 5) 開發版：保留控制台視窗，便於檢視 panic/日誌
+go build -o bin/gf-build-all-dev.exe .
+
+# 6) 發佈版：無控制台視窗、移除符號
+go build -trimpath -ldflags "-H windowsgui -s -w" -o bin/GFBuildAll.exe .
+```
+
+版本/commit/建置時間可透過連結參數注入：
+
+```powershell
+go build -trimpath -ldflags "-H windowsgui -s -w -X main.Version=1.0.0 -X main.Commit=<hash> -X main.BuildTime=<time>" -o bin/GFBuildAll.exe .
+```
+
+`-H windowsgui` 會移除控制台視窗；它啟動的子行程同樣隱藏視窗，因此不會出現黑色命令列框。
+
+### Linux
+
+```bash
+# Arch Linux（環境預檢已驗證的套件集合）
+sudo pacman -S --needed base-devel gcc pkg-config mesa libglvnd libx11 libxcb libxext \
+  libxrender libxxf86vm libxkbcommon libxkbcommon-x11 libxcursor libxrandr libxinerama \
+  libxi libdrm freetype2 fontconfig harfbuzz cairo pango glib2 gtk3 noto-fonts-cjk
+
+# Debian / Ubuntu：最接近的等價套件名稱，本專案尚未實測
+sudo apt install build-essential gcc pkg-config libgl1-mesa-dev libglvnd-dev libx11-dev \
+  libxcb1-dev libxext-dev libxrender-dev libxxf86vm-dev libxkbcommon-dev \
+  libxkbcommon-x11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev \
+  libdrm-dev libfreetype-dev libfontconfig1-dev libharfbuzz-dev libcairo2-dev \
+  libpango1.0-dev libglib2.0-dev libgtk-3-dev fonts-noto-cjk
+
+CGO_ENABLED=1 GOPROXY=https://goproxy.cn,direct go build -trimpath -ldflags "-s -w" -o bin/gf-build-all .
+
+# 在 X11/Xfce 工作階段中冒煙
+DISPLAY=:0 ./bin/gf-build-all
+```
+
+### 驗證建置
+
+```bash
+go vet ./...
+go test ./...
+go run ./tools/i18n-extract -lint    # 四語文案一致性
+./bin/gf-build-all --selftest        # 無視窗 JSON 自檢報告
+```
+
+## 使用說明
+
+### 開啟專案
+
+使用頂端列的專案選擇器，或以 `--project <dir>` 啟動（直接傳目錄參數也可以）。程式會自動辨識後端、前端與腳本清單；缺少的部分會明確提示，而不是直接失敗。
+
+### 後端建置
+
+- **快速建置**（後端頁）：使用後端建置標籤與偵錯最佳化參數建置本機二進位檔。標籤、輸出名稱與偵錯開關均可編輯；「快速建置並重新啟動」「快速建置 + 前端 Web 並重新啟動」會依序執行並在第一個失敗處停止。
+- **發佈建置**：選擇一個或多個平台模式（初值來自 `build.ini [platform] target`），可調整 jobs / analyze / l10n / CGO / 版本 / 名稱後開始。該工具會刪除並重建 `bin/`，因此 GUI 會先請求確認。
+
+### 前端建置與 Web 部署
+
+可以只建置 Web、建置所選平台，或建置目前主機可用的全部平台。建置時可產生圖示、設定 `Web base href`、嵌入 Web 字型、使用（脫敏的）代理；對 Web 目標還可把產物部署到 `internal/server/web_dist/`。共用資源（`file/unit.json`）可在建置前同步。
+
+### 啟動與停止後端
+
+選擇可執行檔（快速建置產物、發佈產物或自訂檔案）、工作目錄、啟動參數與環境變數後啟動。停止會先要求行程正常結束，若未及時結束則強制終止整個行程樹；結束代碼會顯示在控制台。當行程輸出首次設定網址時，頁面會提供開啟設定精靈的按鈕。
+
+### 腳本
+
+腳本頁依類型篩選與搜尋列出可執行腳本，顯示每個腳本在目前平台是否可執行，並在執行前標記危險腳本。輸出與其他任務一樣進入控制台。
+
+### 維護
+
+維護頁重現根目錄 `submodule_update` 腳本：同步子模組 URL、更新子模組（`--remote` 可選，介面預設關閉）、解壓縮字型、初始化 Flutter Web、執行 `dart pub get`，最後給出 `git submodule status` 摘要。確認對話方塊會明確說明 `--remote` 會移動 Git 指標。
+
+### 控制台與日誌
+
+每個建置、執行或腳本任務都有一個控制台分頁，支援 stdout/stderr/系統來源、ANSI 著色、搜尋（醒目提示或篩選）、自動捲動、長行水平捲動、複製按鈕與日誌儲存。清除檢視不會刪除磁碟上的日誌檔案。日誌依任務寫入日誌目錄，失敗任務保留，成功任務依保留數量清理。
+
+### 設定
+
+語言、主題、控制台限制（記憶體行數、日誌目錄、保留數量、保留失敗日誌）、Go / Dart / Flutter / Git 工具鏈偵測與重新偵測、僅對子行程生效的附加 `PATH` 目錄與附加環境變數、儲存位置資訊，以及安裝到專案動作。
+
+### 安裝到目標儲存庫
+
+安裝動作會把目前執行的可執行檔複製到：
+
+- Windows：`<repo>\GFBuildAll.exe`（參考儲存庫的 `*.exe` 已被忽略）；
+- Linux：`<repo>/build/gf-build-all/gf-build-all`（`build/` 已被忽略）。
+
+複製前 GUI 會檢查目標路徑是否被 Git 忽略；若未被忽略，會提供建議的 `.gitignore` 行供你手動加入 —— 它絕不修改 `.gitignore`。複製後依大小與 SHA-256 驗證。
+
+### 檔案與可攜模式
+
+| 檔案 | 用途 |
+| --- | --- |
+| `config.json` | 視窗狀態、語言、主題、日誌限制、最近專案、安裝目標 |
+| `options.json` | 依專案儲存的建置/執行參數（GUI 從不寫 `build.ini`） |
+| `logs/` | 每個任務的 UTF-8 日誌檔案 |
+
+它們存放在 exe 同目錄（可攜模式）。若該目錄無法寫入，程式回退到使用者設定目錄（Windows 為 `%AppData%\gf-build-all`，Linux 為 `~/.config/gf-build-all`），並在設定頁顯示實際路徑與回退原因。刪除這些檔案即可重設程式。
+
+### 命令列參數
+
+| 參數 | 說明 |
+| --- | --- |
+| `--version` | 輸出版本、commit 與建置時間後結束 |
+| `--project <dir>` | 啟動時開啟指定專案目錄 |
+| `--selftest` | 無視窗執行，輸出 JSON 自檢報告後結束（成功結束代碼 0） |
+| `--debug-log` | 額外把應用事件寫入日誌目錄的 `debug-*.log` |
+| `[project-directory]` | `--project` 的位置參數形式 |
+
+## 參數說明
+
+### 後端
+
+| GUI 參數 | `build.ini` 鍵 | 傳給 `go-build-all` | 說明 |
+| --- | --- | --- | --- |
+| 輸出名稱 | `[project] name` | `--name` | 發佈建置 |
+| 版本號 | `[project] appver` | `--appver` | 發佈建置 |
+| 應用程式描述 | `[project] appdesc` | `--appdesc` | 發佈建置 |
+| 通用名稱 | `[project] appgeneric` | `--appgeneric` | 發佈建置 |
+| 目標平台 | `[platform] target` | `--target` | 發佈建置，可多選 |
+| CGO | `[build] cgo` | `--cgo` | 發佈建置 |
+| 平行任務數 | `[build] jobs` | `--jobs` | `0` 表示自動 |
+| analyze | `[build] analyze` | `--analyze` | 發佈建置 |
+| l10n | `[build] l10n` | `--l10n` | 發佈建置 |
+| 專案目錄 | `[build] project-dir` | `--project-dir` | GUI 傳絕對路徑 |
+| 建置標籤 | `[build] tags` | *無對應參數* | 僅快速建置套用標籤；見已知限制 |
+| 快速建置標籤 | `run.bat` 硬編碼 | — | 僅快速建置 |
+| 偵錯最佳化 | `run.bat` 硬編碼 | — | `-gcflags=all=-N -l`，僅快速建置 |
+
+### 前端
+
+| GUI 參數 | `frontend/build.ini` 鍵 | 傳給 `flutter-build-all` | 說明 |
+| --- | --- | --- | --- |
+| 目標平台 | `[platform] target` | `--target` | web、windows、linux、android、macos、ios |
+| 輸出名稱 | `[project] name` | `--name` | 非空時傳入 |
+| 版本號 | `[project] appver` | `--appver` | 為空時取 `pubspec.yaml` 版本 |
+| 專案目錄 | `[project] project-dir` | `--project-dir` | GUI 傳絕對路徑 |
+| analyze | `[build] analyze` | `--analyze` | on/off |
+| l10n | `[build] l10n` | `--l10n` | on/off |
+| 圖示 | `[build] icon` | `--icon` | 腳本傳 `off`；GUI 預設 `off` |
+| 平行任務數 | `[build] jobs` | `--jobs` | `0` 表示自動 |
+| Web base href | `[web] web-base-href` | `--web-base-href` | 預設 `/` |
+| 嵌入 Web 字型 | `[web] web-embed-fonts` | `--web-embed-fonts` | on/off |
+| 代理 | `[web] proxy` | `--proxy` | 介面與日誌中脫敏顯示 |
+| 前景 / 背景圖示 | `[desktop] appicon` / `[desktop] appiconbg` | `--appicon` / `--appiconbg` | 圖示產生 |
+
+## 已知限制與安全說明
+
+- **`go-build-all` 不支援建置標籤。** 因此發佈建置不會包含 `build.ini` 裡的標籤（`mqtt`、`alert_advanced` 等）。GUI 會在發佈參數旁顯示此提示。另有實驗性的 `GOFLAGS` 標籤注入開關，但**預設關閉**且尚未驗證；快速建置使用帶標籤的 `go build`，不受影響。
+- **沒有 PTY。** `flutter run` 透過管線加行式 stdin 通道驅動（`r`/`R`/`q`），不提供完整終端機模擬、原始按鍵處理與終端尺寸變化。需要更多互動時請改用外部終端機。
+- **危險腳本只做提示。** GUI 會標記包含破壞性 Git 命令的腳本並要求確認，但不會沙箱隔離，也不會內建等價功能（例如 `git reset --hard` / `git clean -fd`）。
+- **不修改被追蹤檔案。** GUI 從不寫 `build.ini`、`build.ini` 覆寫檔、`.gitignore`、`.gitmodules` 或原始碼；建置參數保存在 GUI 自己的 `options.json` 中。
+- **安裝不拒絕被追蹤的目標。** 安裝動作只執行 `git check-ignore` 檢查並提出警告，不會拒絕已被 Git 追蹤的檔案，也絕不修改 `.gitignore`（建議行需你自行加入）。
+- **不執行 Git 寫入操作。** GUI 從不執行 `git add`、`git commit`、`git push`、`git tag`；子模組更新是它唯一會啟動的 Git 命令，且只在確認後移動指標。
+- **不提權、不裝服務。** 不請求管理員/root 權限，不安裝服務，不寫系統目錄。
+- **敏感資料保持脫敏。** 代理 URL、符合 pass/secret/token/key 等的環境變數在介面與日誌中顯示為遮罩；GUI 從不讀取目標儲存庫的 `conf/config.yaml`、`config.key`、`*.pem`。
+- **同一時間只跑一個建置。** 建置請求全域串行，第二個建置請求會被明確拒絕並提示。
+- **停止寬限固定為 5 秒。** 停止後端行程或任務時最多等待 5 秒正常結束，隨後強制結束行程樹；`StopGraceSeconds` 設定項為保留欄位，v1.0.0 尚未接線。
+- **控制台記憶體上限。** 每個任務在記憶體中只保留最新 N 行（預設 20000），超出時捨棄最舊行；完整日誌仍在磁碟上。
+- **控制台複製、換行與自動捲動的限制。** 控制台不支援框選複製，也沒有軟換行（長行水平捲動）；請改用複製按鈕（全部日誌 / 篩選結果）或儲存日誌。自動捲動由勾選框控制，向上捲動時不會自動暫停。
+- **Flutter 偵錯裝置預設值。** `flutter run` 預設使用 `windows` 裝置（與 `frontend/run.bat` 一致）；在 Linux 上必須在介面明確選擇裝置，因為該預設值在 Linux 不存在。
+- **開發者日誌固定為中文。** 任務/步驟標題與 runner 產生的系統行屬於固定的中文開發者日誌，v1.0.0 不隨介面語言切換。
+- **v1.0.0 目標平台為 Windows x64 與 Linux x64。** 不建置、不測試、不承諾 macOS 與其他平台。
+
+## 授權
+
+GF Build All 以 [Mulan PSL v2](LICENSE)（木蘭寬鬆授權條款第 2 版）授權。
+
+```text
+Copyright (c) 2026 KagurazakaYashi
+GF Build All is licensed under Mulan PSL v2.
+You can use this software according to the terms and conditions of the Mulan PSL v2.
+You may obtain a copy of Mulan PSL v2 at:
+         http://license.coscl.org.cn/MulanPSL2
+THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+See the Mulan PSL v2 for more details.
+```
+
+## 致謝
+
+- [Fyne](https://fyne.io/) v2 —— 本程式使用的 GUI 工具包。
+- [Go](https://go.dev/) 與 Go 標準函式庫 —— 語言、工具鏈與行程執行。
+- [golang.org/x/text](https://pkg.go.dev/golang.org/x/text) —— 文字編碼支援。
+- [go-build-all](https://github.com/kagurazakayashi/go-build-all) 與 [flutter-build-all](https://github.com/kagurazakayashi/flutter-build-all) —— 本 GUI 驅動的建置引擎。
+
+## 另見
+
+- [GitHub 儲存庫](https://github.com/kagurazakayashi/gf-build-all) —— 原始碼、問題回報與發佈。
+- [docs/requirements.md](docs/requirements.md) —— 功能需求與驗收標準。
+- [docs/architecture.md](docs/architecture.md) —— 模組契約與建置/部署映射。
+- [docs/build.md](docs/build.md) — 詳細的跨平台建置與相依套件說明。
+- [AGENTS.md](AGENTS.md) —— 面向 AI 開發者與維護者的說明（本機檔案，不提交）。
