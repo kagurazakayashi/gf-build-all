@@ -15,6 +15,61 @@ import (
 	"time"
 )
 
+// statusChannel 是 Events 狀態通道的安全封裝（T31 修復）。
+//
+// 為什麼不直接用 chan Event：channel 的 send 與 close 併發時，即使呼叫端
+// recover 了 send-on-closed-channel 的 panic，Go race detector 仍會判定
+// closechan 與 chansend 之間存在 data race。因此把「關閉狀態」與 channel
+// 一起用 mu 保護：send 前檢查 closed、close 前先設 closed，兩者互斥，
+// 從根本上消除發送/關閉併發。
+type statusChannel struct {
+	ch     chan Event
+	mu     sync.Mutex
+	closed bool
+}
+
+// newStatusChannel 建立容量為 32 的狀態通道封裝。
+func newStatusChannel() *statusChannel {
+	return &statusChannel{ch: make(chan Event, 32)}
+}
+
+// send 對通道做「滿了就丟最舊」的非阻塞投遞；通道已關閉時直接丟棄。
+func (s *statusChannel) send(event Event) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	for attempt := 0; attempt < 8; attempt++ {
+		select {
+		case s.ch <- event:
+			return
+		default:
+		}
+		select {
+		case <-s.ch:
+		default:
+		}
+	}
+}
+
+// close 關閉通道（冪等）；只在持有 mu 時真正 close，避免與 send 併發。
+func (s *statusChannel) close() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.closed = true
+	close(s.ch)
+}
+
 // entry 是單一執行項目的內部狀態。所有可變欄位都由 mu 保護。
 //
 // 鎖順序約定（避免死鎖）：Manager.mu → entry.mu，絕不反向。
@@ -38,13 +93,73 @@ type entry struct {
 	stopping      bool
 	stopRequested bool
 	stopForced    bool
+	escalated     bool // 是否已升級為整樹強殺（T31）
 	terminal      bool
 	done          chan struct{}
-	evSubs        map[chan Event]struct{}
+	evSubs        map[*statusChannel]struct{}
 	warnedDecode  map[StreamKind]bool
 	urlsSeen      map[string]bool
 
 	finishOnce sync.Once
+}
+
+// forceEscalateDelay 是「首次強制終止後進程樹仍存活」時，升級為整樹強殺的等待時間。
+//
+// 正式值 3 秒；抽成 var 以便測試縮短（T31 修復：Stop(force=true) 必須升級強殺）。
+// 以 hookMu 保護讀寫，避免測試縮短延遲與停止 goroutine 讀取競態（-race）。
+var forceEscalateDelay = 3 * time.Second
+
+// escalateDelay 以鎖讀取升級等待時間。
+func escalateDelay() time.Duration {
+	hookMu.Lock()
+	defer hookMu.Unlock()
+	return forceEscalateDelay
+}
+
+// setForceEscalateDelayForTest 設定/還原升級等待時間（僅測試使用）。
+func setForceEscalateDelayForTest(delay time.Duration) {
+	hookMu.Lock()
+	defer hookMu.Unlock()
+	forceEscalateDelay = delay
+}
+
+// killTreeHook / escalateKillHook 僅供測試注入（正式為 nil）。
+//
+// 測試可攔截「首次強殺」以模擬殺不死的情況，驗證升級路徑；回傳 handled=true
+// 表示測試已自行處理，不再執行真實終止。以 hookMu 保護，避免測試寫入與
+// 停止 goroutine 讀取競態（-race 要求）。
+var (
+	hookMu           sync.Mutex
+	killTreeHook     func(e *entry, force bool) (handled bool)
+	escalateKillHook func(e *entry) (handled bool)
+)
+
+// currentKillTreeHook 以鎖讀取測試注入的強殺 hook；正式路徑回傳 nil。
+func currentKillTreeHook() func(e *entry, force bool) bool {
+	hookMu.Lock()
+	defer hookMu.Unlock()
+	return killTreeHook
+}
+
+// currentEscalateKillHook 以鎖讀取測試注入的升級強殺 hook；正式路徑回傳 nil。
+func currentEscalateKillHook() func(e *entry) bool {
+	hookMu.Lock()
+	defer hookMu.Unlock()
+	return escalateKillHook
+}
+
+// setKillTreeHookForTest 設定/還原強殺 hook（僅測試使用，正式程式碼不呼叫）。
+func setKillTreeHookForTest(fn func(e *entry, force bool) bool) {
+	hookMu.Lock()
+	defer hookMu.Unlock()
+	killTreeHook = fn
+}
+
+// setEscalateKillHookForTest 設定/還原升級強殺 hook（僅測試使用）。
+func setEscalateKillHookForTest(fn func(e *entry) bool) {
+	hookMu.Lock()
+	defer hookMu.Unlock()
+	escalateKillHook = fn
 }
 
 // Manager 管理多個執行項目；可安全地被多個 goroutine 同時使用。
@@ -223,6 +338,8 @@ func (m *Manager) Start(spec Spec) (Info, error) {
 	}
 	e := newEntry(m, spec, m.opts)
 	m.entries[spec.ID] = e
+	// T31：註冊新條目時也裁剪一次已完成歷史（執行中的條目不受影響）。
+	m.pruneFinishedLocked()
 	m.mu.Unlock()
 
 	if err := e.start(); err != nil {
@@ -244,7 +361,7 @@ func newEntry(m *Manager, spec Spec, opts Options) *entry {
 		opts:         opts,
 		ring:         newRingBuffer(ringSize),
 		done:         make(chan struct{}),
-		evSubs:       make(map[chan Event]struct{}),
+		evSubs:       make(map[*statusChannel]struct{}),
 		warnedDecode: make(map[StreamKind]bool),
 		urlsSeen:     make(map[string]bool),
 		info: Info{
@@ -537,6 +654,7 @@ func (e *entry) finish(waitErr error) {
 		}
 		userStop := e.stopRequested
 		forced := e.stopForced
+		escalated := e.escalated
 		e.mu.Unlock()
 
 		if userStop {
@@ -550,8 +668,13 @@ func (e *entry) finish(waitErr error) {
 		switch {
 		case forced && exitCode != 0:
 			state = StateFailed
-			errKind = ErrKindKilled
-			errMsg = "子進程被強制終止"
+			if escalated {
+				errKind = ErrKindEscalated
+				errMsg = "子進程被強制終止（首次強殺無效，已升級整樹強殺）"
+			} else {
+				errKind = ErrKindKilled
+				errMsg = "子進程被強制終止"
+			}
 		case userStop:
 			state = StateExited
 		case waitErr == nil:
@@ -602,7 +725,7 @@ func (e *entry) finish(waitErr error) {
 		}
 		for ch := range subs {
 			sendStatusEvent(ch, event)
-			close(ch)
+			closeStatusEventChannel(ch)
 		}
 		e.m.dispatch(event)
 		e.mu.Lock()
@@ -613,6 +736,8 @@ func (e *entry) finish(waitErr error) {
 			group.close()
 		}
 		close(e.done)
+		// T31：已結束條目只保留有限歷史，避免 map 無限增長。
+		e.m.pruneFinished()
 	})
 }
 
@@ -644,7 +769,7 @@ func (e *entry) failStart(cause error) {
 		event := Event{Type: EventFailed, Info: snapshot}
 		for ch := range subs {
 			sendStatusEvent(ch, event)
-			close(ch)
+			closeStatusEventChannel(ch)
 		}
 		e.m.dispatch(event)
 		e.mu.Lock()
@@ -655,35 +780,27 @@ func (e *entry) failStart(cause error) {
 			group.close()
 		}
 		close(e.done)
+		e.m.pruneFinished()
 	})
 }
 
 // takeSubscribersLocked 取出並清空事件訂閱通道（呼叫端必須持有 e.mu）。
-func (e *entry) takeSubscribersLocked() map[chan Event]struct{} {
+func (e *entry) takeSubscribersLocked() map[*statusChannel]struct{} {
 	subs := e.evSubs
-	e.evSubs = make(map[chan Event]struct{})
+	e.evSubs = make(map[*statusChannel]struct{})
 	return subs
 }
 
-// sendStatusEvent 對狀態通道做「滿了就丟最舊」的非阻塞投遞。
-func sendStatusEvent(ch chan Event, event Event) {
-	for attempt := 0; attempt < 8; attempt++ {
-		select {
-		case ch <- event:
-			return
-		default:
-		}
-		select {
-		case <-ch:
-		default:
-		}
-	}
-}
+// sendStatusEvent 是 statusChannel.send 的相容包裝（測試與舊呼叫點使用）。
+func sendStatusEvent(ch *statusChannel, event Event) { ch.send(event) }
+
+// closeStatusEventChannel 是 statusChannel.close 的相容包裝。
+func closeStatusEventChannel(ch *statusChannel) { ch.close() }
 
 // emitStatus 把狀態事件廣播給 Events 訂閱者，並分發給 Subscribe 訂閱者。
 func (e *entry) emitStatus(event Event) {
 	e.mu.Lock()
-	subs := make([]chan Event, 0, len(e.evSubs))
+	subs := make([]*statusChannel, 0, len(e.evSubs))
 	for ch := range e.evSubs {
 		subs = append(subs, ch)
 	}
@@ -709,7 +826,23 @@ func (e *entry) grace() time.Duration {
 	return e.opts.DefaultGrace
 }
 
-// stop 執行停止流程；force 為 true 時直接強制終止進程樹。
+// stopWaitTimeout 是 Stop 等待終態的總時限。
+//
+// force 模式包含「首次強殺 → 3s 升級 → 再 3s」兩段升級等待，因此需要比
+// 非 force 模式更長的時限，避免升級流程被外層過早判為逾時（T31）。
+func (e *entry) stopWaitTimeout(force bool) time.Duration {
+	if force {
+		return 2*escalateDelay() + 5*time.Second
+	}
+	return e.grace() + 5*time.Second
+}
+
+// stop 執行停止流程；force 為 true 時直接強制終止進程樹並在必要時升級整樹強殺。
+//
+// 升級規則（T31）：首次終止後 forceEscalateDelay（預設 3s）內仍未退出，
+// 就記錄 escalated 並再次發出「整樹強殺」（Windows：TerminateJobObject 重試 +
+// taskkill /T /F 兜底；Unix：SIGKILL 進程組 + 單 PID）。最終手段仍無效時由外層
+// 逾時回傳 ErrStopTimeout 並把 Info.ErrKind 設為 "lost"。
 func (e *entry) stop(force bool) error {
 	e.mu.Lock()
 	if e.terminal {
@@ -718,12 +851,12 @@ func (e *entry) stop(force bool) error {
 	}
 	if e.stopping {
 		done := e.done
-		grace := e.grace()
+		wait := e.stopWaitTimeout(true) // 保守取 force 模式上限
 		e.mu.Unlock()
 		select {
 		case <-done:
 			return nil
-		case <-time.After(grace + 5*time.Second):
+		case <-time.After(wait):
 			return fmt.Errorf("%w: %s", ErrStopTimeout, e.spec.ID)
 		}
 	}
@@ -737,31 +870,50 @@ func (e *entry) stop(force bool) error {
 	e.mu.Unlock()
 
 	go func() {
-		if force {
-			e.kill(true)
-			return
+		if !force {
+			// 非 force：先送溫和終止（Unix SIGTERM；Windows 直接進程樹終止），
+			// 寬限內未退出再強殺。
+			e.kill(false)
+			select {
+			case <-done:
+				return
+			case <-time.After(grace):
+			}
+			e.mu.Lock()
+			alreadyDone := e.terminal
+			if !alreadyDone {
+				e.stopForced = true
+			}
+			e.mu.Unlock()
+			if alreadyDone {
+				return
+			}
 		}
-		e.kill(false)
+
+		// 首次強制終止。
+		e.kill(true)
 		select {
 		case <-done:
 			return
-		case <-time.After(grace):
+		case <-time.After(escalateDelay()):
 		}
+
 		e.mu.Lock()
-		alreadyDone := e.terminal
-		if !alreadyDone {
-			e.stopForced = true
+		if e.terminal {
+			e.mu.Unlock()
+			return
 		}
+		e.escalated = true
+		e.stopForced = true
 		e.mu.Unlock()
-		if !alreadyDone {
-			e.kill(true)
-		}
+		e.systemLine("[warn] 強制終止後進程樹仍在執行，已升級為整樹強殺（escalated）")
+		e.escalateKill()
 	}()
 
 	select {
 	case <-done:
 		return nil
-	case <-time.After(grace + 5*time.Second):
+	case <-time.After(e.stopWaitTimeout(force)):
 		e.mu.Lock()
 		e.info.Err = "停止逾時，無法確認子進程已退出"
 		e.info.ErrKind = ErrKindLost
@@ -771,7 +923,17 @@ func (e *entry) stop(force bool) error {
 }
 
 // kill 對進程樹發出終止；force 為 true 時立即強殺。
+//
+// 測試可透過 killTreeHook 攔截（正式路徑為 nil）。
 func (e *entry) kill(force bool) {
+	if hook := currentKillTreeHook(); hook != nil && hook(e, force) {
+		return
+	}
+	e.killReal(force)
+}
+
+// killReal 是 kill 的真實實作：優先群組終止，失敗才退回單 PID。
+func (e *entry) killReal(force bool) {
 	e.mu.Lock()
 	group := e.group
 	pid := e.info.PID
@@ -783,6 +945,23 @@ func (e *entry) kill(force bool) {
 	}
 	if pid > 0 {
 		_ = killProcessFallback(pid, force)
+	}
+}
+
+// escalateKill 是「首次強殺無效」後的最後手段：再次強殺整棵進程樹。
+//
+// Windows：再呼叫 TerminateJobObject，失敗則 taskkill /PID <pid> /T /F；
+// Unix：對進程組與單 PID 都送 SIGKILL（避免組長脫離或 setpgid 邊界情況）。
+func (e *entry) escalateKill() {
+	if hook := currentEscalateKillHook(); hook != nil && hook(e) {
+		return
+	}
+	e.killReal(true)
+	e.mu.Lock()
+	pid := e.info.PID
+	e.mu.Unlock()
+	if pid > 0 {
+		_ = killProcessTreeFallback(pid)
 	}
 }
 
@@ -975,33 +1154,33 @@ func (m *Manager) WriteStdin(id string, data []byte) error {
 // 通道只接收狀態事件（Started/URL/Stopped/Failed），不含逐行日誌；緩衝 32，
 // 滿時丟棄最舊的非終態事件。通道在項目進入終態後關閉，呼叫端可據此結束讀取。
 func (m *Manager) Events(id string) (<-chan Event, Unsubscribe) {
-	out := make(chan Event, 32)
+	sub := newStatusChannel()
 	entry, ok := m.lookup(id)
 	if !ok {
-		close(out)
-		return out, func() {}
+		sub.close()
+		return sub.ch, func() {}
 	}
 	entry.mu.Lock()
 	if entry.terminal {
 		entry.mu.Unlock()
-		close(out)
-		return out, func() {}
+		sub.close()
+		return sub.ch, func() {}
 	}
-	entry.evSubs[out] = struct{}{}
+	entry.evSubs[sub] = struct{}{}
 	entry.mu.Unlock()
 
 	var once sync.Once
 	unsubscribe := func() {
 		once.Do(func() {
 			entry.mu.Lock()
-			if _, exists := entry.evSubs[out]; exists {
-				delete(entry.evSubs, out)
-				close(out)
+			if _, exists := entry.evSubs[sub]; exists {
+				delete(entry.evSubs, sub)
+				sub.close()
 			}
 			entry.mu.Unlock()
 		})
 	}
-	return out, unsubscribe
+	return sub.ch, unsubscribe
 }
 
 // Close 關閉 Manager：停止所有項目、flush 日誌、關閉事件分發。
@@ -1036,6 +1215,51 @@ func (m *Manager) Close() error {
 		}
 		close(m.dispCh)
 		m.dispWG.Wait()
+
+		// T31：Close 後釋放全部條目（含已完成歷史），避免記憶體殘留。
+		m.mu.Lock()
+		m.entries = make(map[string]*entry)
+		m.mu.Unlock()
 	})
 	return m.closeErr
+}
+
+// pruneFinished 觸發一次已完成條目裁剪（供 finish/failStart 呼叫）。
+func (m *Manager) pruneFinished() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pruneFinishedLocked()
+}
+
+// pruneFinishedLocked 只保留最近 MaxFinishedEntries 個已完成條目。
+//
+// 呼叫端必須持有 m.mu；執行中的條目永不裁剪（避免中斷進行中的任務）。
+// 被移除條目的日誌檔已由 finalize 決定保留/刪除，與本次裁剪無關；
+// 對已裁剪 ID 呼叫 Info/Logs/Stop 會得到「不存在」語義（List 不受影響）。
+func (m *Manager) pruneFinishedLocked() {
+	limit := m.opts.MaxFinishedEntries
+	if limit <= 0 {
+		limit = DefaultMaxFinishedEntries
+	}
+	type finishedEntry struct {
+		id      string
+		endedAt time.Time
+	}
+	finished := make([]finishedEntry, 0, len(m.entries))
+	for id, entry := range m.entries {
+		entry.mu.Lock()
+		terminal := entry.terminal
+		endedAt := entry.info.EndedAt
+		entry.mu.Unlock()
+		if terminal {
+			finished = append(finished, finishedEntry{id: id, endedAt: endedAt})
+		}
+	}
+	if len(finished) <= limit {
+		return
+	}
+	sort.Slice(finished, func(i, j int) bool { return finished[i].endedAt.Before(finished[j].endedAt) })
+	for _, item := range finished[:len(finished)-limit] {
+		delete(m.entries, item.id)
+	}
 }

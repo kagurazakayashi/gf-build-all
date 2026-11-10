@@ -107,7 +107,7 @@ func helperSpec(t *testing.T, mode string, kind Kind) Spec {
 	return Spec{
 		ID:    "helper-" + mode,
 		Title: "helper " + mode,
-		Dir:   t.TempDir(),
+		Dir:   testTempDir(t, "work"),
 		Path:  helperPath(t),
 		Args:  []string{"-test.run=TestHelperProcess"},
 		Env:   env,
@@ -133,7 +133,7 @@ func subscribeChannel(manager *Manager) (<-chan Event, Unsubscribe) {
 func newTestManager(t *testing.T, opts Options) *Manager {
 	t.Helper()
 	if opts.LogDir == "" {
-		opts.LogDir = t.TempDir()
+		opts.LogDir = testTempDir(t, "logs")
 	}
 	if opts.DefaultGrace == 0 {
 		opts.DefaultGrace = 300 * time.Millisecond
@@ -387,7 +387,7 @@ func TestProcessStopGraceful(t *testing.T) {
 
 // TestProcessTreeKill 驗證整棵進程樹（父+子）都被回收。
 func TestProcessTreeKill(t *testing.T) {
-	dir := t.TempDir()
+	dir := testTempDir(t, "tmp")
 	heartbeat := filepath.Join(dir, "heartbeat.txt")
 	pidFile := filepath.Join(dir, "child.pid")
 
@@ -597,7 +597,7 @@ func TestProcessConcurrentLogsPolling(t *testing.T) {
 
 // TestProcessLogFileFailureKept 驗證失敗任務日誌檔永久保留且格式正確。
 func TestProcessLogFileFailureKept(t *testing.T) {
-	logDir := t.TempDir()
+	logDir := testTempDir(t, "logs")
 	manager := newTestManager(t, Options{LogDir: logDir, KeepLogFiles: false})
 	spec := helperSpec(t, "exit3", KindOneShot)
 	if _, err := manager.Start(spec); err != nil {
@@ -622,7 +622,7 @@ func TestProcessLogFileFailureKept(t *testing.T) {
 
 // TestProcessLogFileSuccessRemoved 驗證 KeepLogFiles=false 時成功任務日誌被刪除。
 func TestProcessLogFileSuccessRemoved(t *testing.T) {
-	logDir := t.TempDir()
+	logDir := testTempDir(t, "logs")
 	manager := newTestManager(t, Options{LogDir: logDir, KeepLogFiles: false})
 	spec := helperSpec(t, "echo", KindOneShot)
 	if _, err := manager.Start(spec); err != nil {
@@ -644,7 +644,7 @@ func TestProcessLogFileSuccessRemoved(t *testing.T) {
 // TestManagerValidation 驗證 Start 的參數校驗。
 func TestManagerValidation(t *testing.T) {
 	manager := newTestManager(t, Options{})
-	dir := t.TempDir()
+	dir := testTempDir(t, "tmp")
 	path := helperPath(t)
 
 	cases := []struct {
@@ -700,7 +700,7 @@ func TestManagerReplaceFinishedEntry(t *testing.T) {
 
 // TestManagerCloseIdempotent 驗證 Close 冪等且關閉後拒絕新執行。
 func TestManagerCloseIdempotent(t *testing.T) {
-	manager := NewManager(Options{LogDir: t.TempDir(), DefaultGrace: 300 * time.Millisecond})
+	manager := NewManager(Options{LogDir: testTempDir(t, "logs"), DefaultGrace: 300 * time.Millisecond})
 	spec := helperSpec(t, "sleep", KindService)
 	if _, err := manager.Start(spec); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -714,9 +714,12 @@ func TestManagerCloseIdempotent(t *testing.T) {
 	if _, err := manager.Start(helperSpec(t, "echo", KindOneShot)); err == nil {
 		t.Fatal("Start after Close should fail")
 	}
-	info, ok := manager.Info(spec.ID)
-	if !ok || !info.State.Terminal() {
-		t.Fatalf("entry should be terminal after Close: %+v", info)
+	// T31：Close 會清空 entries（含已完成歷史），因此 Close 後 Info/List 皆不可見。
+	if _, ok := manager.Info(spec.ID); ok {
+		t.Fatal("Close 後 entries 應被清理，Info 不應再找得到")
+	}
+	if infos := manager.List(); len(infos) != 0 {
+		t.Fatalf("Close 後 List 應為空，得到 %d 條：%+v", len(infos), infos)
 	}
 }
 

@@ -1,8 +1,8 @@
 {
-  "app.name": "gf-build-all",
+  "app.name": "GF Build All",
   "app.description": "A cross-platform project build and run control tool.",
-  "app.windowTitle.withProject": "{projectName} - gf-build-all",
-  "app.windowTitle.noProject": "gf-build-all",
+  "app.windowTitle.withProject": "{projectName} - GF Build All",
+  "app.windowTitle.noProject": "GF Build All",
   "nav.overview": "Overview",
   "nav.backend": "Backend",
   "nav.frontend": "Frontend",

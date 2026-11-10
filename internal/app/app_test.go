@@ -20,7 +20,7 @@ import (
 // newTestApp 建立使用臨時目錄的 headless App。
 func newTestApp(t *testing.T) *App {
 	t.Helper()
-	dir := t.TempDir()
+	dir := tempDir(t)
 	a, err := New(Options{
 		ConfigPath: filepath.Join(dir, "config.json"),
 		LogDir:     filepath.Join(dir, "logs"),
@@ -42,7 +42,7 @@ func newTestApp(t *testing.T) *App {
 
 // TestOptionsStorePreferences 驗證偏好預設值、保存與重新載入。
 func TestOptionsStorePreferences(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	path := filepath.Join(dir, "options.json")
 
 	store := newOptionsStore(path)
@@ -70,7 +70,7 @@ func TestOptionsStorePreferences(t *testing.T) {
 
 // TestOptionsStoreProjectRoundTrip 驗證專案參數存取。
 func TestOptionsStoreProjectRoundTrip(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	path := filepath.Join(dir, "options.json")
 	store := newOptionsStore(path)
 
@@ -259,7 +259,7 @@ func TestFormatLogLine(t *testing.T) {
 
 // TestScriptRisk 驗證危險腳本判定。
 func TestScriptRisk(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	dangerous := filepath.Join(dir, "danger.bat")
 	if err := os.WriteFile(dangerous, []byte("@echo off\r\ngit reset --hard HEAD\r\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -347,7 +347,7 @@ func TestNoProjectActions(t *testing.T) {
 // TestOpenProjectDetectAndRemove 驗證專案開啟與最近專案移除。
 func TestOpenProjectDetectAndRemove(t *testing.T) {
 	a := newTestApp(t)
-	root := t.TempDir()
+	root := tempDir(t)
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/demo\n\ngo 1.25\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +388,7 @@ func TestOpenProjectDetectAndRemove(t *testing.T) {
 
 // TestRunSelfTestReport 驗證 --selftest 報告可產生且可序列化。
 func TestRunSelfTestReport(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	report, err := RunSelfTest(Options{
 		ConfigPath: filepath.Join(dir, "config.json"),
 		LogDir:     filepath.Join(dir, "logs"),

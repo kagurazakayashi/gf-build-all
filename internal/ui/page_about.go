@@ -335,17 +335,20 @@ func repositoryHyperlink(text string) fyne.CanvasObject {
 	return widget.NewHyperlink(text, parsed)
 }
 
-// pagePalette 回傳目前主題變體的語意色（頁面自繪控件取色用）。
+// pagePalette 回傳目前實際套用主題的語意色（頁面自繪控件取色用）。
+//
+// 必須即時查詢 CurrentPalette，不可在構造期快照：作業系統深色 + 應用淺色時
+// fyne.Settings().ThemeVariant() 會回報深色，與實際繪製的淺色主題相反。
 func pagePalette() Palette {
-	return PaletteFor(themeVariantNow())
+	return CurrentPalette()
 }
 
-// themeVariantNow 回傳目前 Fyne 主題的深淺變體；無法取得時視為淺色。
+// themeVariantNow 回傳目前畫面實際使用的深淺變體；無法取得時視為淺色。
+//
+// 委派給 CurrentVariant（internal/ui/theme.go）：以目前套用的 *Theme 為準，
+// 因此「跟隨系統」得到系統變體、「強制淺色/深色」得到強制變體。
 func themeVariantNow() fyne.ThemeVariant {
-	if app := fyne.CurrentApp(); app != nil && app.Settings() != nil {
-		return app.Settings().ThemeVariant()
-	}
-	return theme.VariantLight
+	return CurrentVariant()
 }
 
 // isDarkTheme 回報目前是否為深色主題。

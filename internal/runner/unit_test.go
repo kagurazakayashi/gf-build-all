@@ -231,7 +231,7 @@ func TestSanitizeLogName(t *testing.T) {
 
 // TestLogSinkRetention 驗證成功/失敗日誌的保留策略。
 func TestLogSinkRetention(t *testing.T) {
-	dir := t.TempDir()
+	dir := testTempDir(t, "logs")
 	now := time.Now()
 
 	// 失敗任務：保留原檔名。

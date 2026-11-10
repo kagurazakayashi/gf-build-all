@@ -237,6 +237,34 @@ func (s *shell) selectIndex(i int) {
 	s.updateDockVisibility()
 }
 
+// rebuildPagesForTheme 使所有已建立頁面失效，並重建目前頁面。
+//
+// 主題切換（EvPrefs）後必須呼叫：頁面內的 PageHeader 標題、InfoBar 背景與
+// 徽章顏色多在構造期套用；僅 refreshColors 只會更新外殼，頁面仍留舊變體
+// 的顏色（Linux 深色桌面 + 應用淺色時會變成低對比）。其他頁面在此只標記為
+// 未建立，下次切換時才重建，避免一次重建全部頁面的成本。
+func (s *shell) rebuildPagesForTheme() {
+	if s.current < 0 || s.current >= len(s.pages) {
+		return
+	}
+	current := s.current
+	if !s.pages[current].isConsolePage() {
+		callPageOnHide(s.pages[current].owner)
+	}
+	for _, slot := range s.pages {
+		if slot.isConsolePage() {
+			// 控制台頁的內容是 shell 的共用容器，不需要重建。
+			continue
+		}
+		slot.render = nil
+		slot.owner = nil
+		slot.created = false
+	}
+	s.stack.Objects = nil
+	s.stack.Refresh()
+	s.selectIndex(current)
+}
+
 // fallbackPage 回傳頁面建置失敗時的替代內容。
 func (s *shell) fallbackPage() fyne.CanvasObject {
 	return container.NewCenter(widget.NewLabel(s.u.tr("error.featureUnavailable")))

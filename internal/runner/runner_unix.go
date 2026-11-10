@@ -71,6 +71,26 @@ func killProcessFallback(pid int, force bool) error {
 	return nil
 }
 
+// killProcessTreeFallback 是「首次強殺無效」後的最後手段（T31 升級路徑）：
+// 對進程組與組長 PID 都送 SIGKILL（涵蓋組長脫離進程組等邊界情況）。
+func killProcessTreeFallback(pid int) error {
+	if pid <= 0 {
+		return fmt.Errorf("runner: 沒有可終止的 PID")
+	}
+	groupErr := syscall.Kill(-pid, syscall.SIGKILL)
+	pidErr := syscall.Kill(pid, syscall.SIGKILL)
+	if groupErr == syscall.ESRCH && pidErr == syscall.ESRCH {
+		return nil
+	}
+	if groupErr != nil && groupErr != syscall.ESRCH {
+		return fmt.Errorf("runner: 整樹強殺進程組失敗：%w", groupErr)
+	}
+	if pidErr != nil && pidErr != syscall.ESRCH {
+		return fmt.Errorf("runner: 整樹強殺 PID 失敗：%w", pidErr)
+	}
+	return nil
+}
+
 // processGroupAlive 檢查進程組是否仍存在（測試與除錯用）。
 func processGroupAlive(pid int) bool {
 	if pid <= 0 {

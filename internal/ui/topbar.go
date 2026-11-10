@@ -46,7 +46,7 @@ func newTopBar(u *UI) *topBar {
 	t.nameBox = newMinSizeBox(t.name, 120, 0)
 	t.project = widget.NewButtonWithIcon("", theme.FolderOpenIcon(), t.openProjectDialog)
 	t.project.Importance = widget.LowImportance
-	t.recent = widget.NewButtonWithIcon("", theme.MenuIcon(), t.showRecentMenu)
+	t.recent = widget.NewButtonWithIcon("", theme.HistoryIcon(), t.showRecentMenu)
 	t.recent.Importance = widget.LowImportance
 	t.badge = newBadge(u.palette)
 	t.badge.Set(SevNeutral, u.tr("status.ready"))
@@ -129,6 +129,10 @@ func (t *topBar) applySnapshot(snap app.Snapshot) {
 	}
 	t.name.Refresh()
 
+	// 語言/主題下拉一律以 app 目前設定值同步（可能來自設定頁或事件），
+	// 不能依賴使用者點選值或只在換語言時更新。
+	t.syncPrefs(snap)
+
 	running, failed := 0, 0
 	for _, j := range snap.Jobs {
 		if j.Running() {
@@ -151,12 +155,60 @@ func (t *topBar) applySnapshot(snap app.Snapshot) {
 	_ = path
 }
 
+// syncPrefs 依 app 快照同步頂部欄的語言/主題下拉顯示。
+//
+// 使用者在「設定頁」改主題/語言時，值由 app.SetTheme/SetLanguage 寫入並經
+// EvPrefs → shell.applySnapshot 傳回；頂部欄若只顯示使用者在本下拉點選的值，
+// 就會停留在舊值。這裡一律以快照（= app 目前設定）為準：
+//   - SetSelected 前先比較目前顯示值，已同步就不動作；
+//   - 以 u.updating 抑制 OnChanged，避免「設定下拉 → 回寫設定」的回環。
+func (t *topBar) syncPrefs(snap app.Snapshot) {
+	if t.u.updating {
+		return
+	}
+	t.u.updating = true
+	defer func() { t.u.updating = false }()
+
+	if snap.Theme != "" {
+		syncSelectByCode(t.themeSel, t.themeCodes, snap.Theme)
+	}
+	if snap.Lang != "" {
+		langCodes := make([]string, len(t.langCodes))
+		for i, lang := range t.langCodes {
+			langCodes[i] = string(lang)
+		}
+		syncSelectByCode(t.langSel, langCodes, string(i18n.ParseLang(snap.Lang)))
+	}
+}
+
+// syncSelectByCode 依代碼找到對應選項並同步 Select 顯示；已同步則不動作。
+//
+// Select 的 Selected 是「目前顯示文字」，Options 是顯示文字清單；codes 與
+// Options 依索引一一對應。
+func syncSelectByCode(sel *widget.Select, codes []string, want string) {
+	if sel == nil || want == "" {
+		return
+	}
+	for i, code := range codes {
+		if code != want {
+			continue
+		}
+		if i >= len(sel.Options) {
+			return
+		}
+		if name := sel.Options[i]; sel.Selected != name {
+			sel.SetSelected(name)
+		}
+		return
+	}
+}
+
 // applyLang 重建頂部欄文案與下拉選項。
 func (t *topBar) applyLang() {
 	t.appName.SetText(t.u.tr("app.name"))
 	t.project.SetText(t.u.tr("project.open"))
 	t.project.SetIcon(theme.FolderOpenIcon())
-	t.recent.SetIcon(theme.MenuIcon())
+	t.recent.SetIcon(theme.HistoryIcon())
 	t.badge.Set(SevNeutral, t.u.tr("status.ready"))
 
 	langNames := make([]string, 0, len(t.langCodes))

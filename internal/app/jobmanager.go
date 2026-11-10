@@ -115,27 +115,39 @@ func (jm *jobManager) tr(key string, args ...any) string {
 }
 
 // jobEntry 是單一 Job 的記憶體狀態。
+//
+// 落盤佇列的結束採用「停止信號 + WaitGroup 式等待」而非關閉 channel：
+//   - logStop 由 finishJob 經 sync.Once 關閉，代表不再接受新的落盤行；
+//   - appendLine 以 select 同時監聽 logStop 與送出，確保任何時刻都不會
+//     向已關閉的 channel 發送（避免 send-on-closed-channel panic）；
+//   - logLoop 收到 logStop 後先把佇列中已排入的行寫完，再關檔並關閉
+//     logDone，finishJob 等到 logDone 之後才進行後續收尾。
 type jobEntry struct {
-	mu       sync.Mutex
-	manager  *jobManager
-	info     JobInfo
-	lines    []JobLine
-	headSeq  uint64
-	tailSeq  uint64
-	nextSeq  uint64
-	dropped  uint64
-	limit    int
-	stopping bool
-	cancel   context.CancelFunc
-	done     chan struct{}
-	logCh    chan string
-	logDone  chan struct{}
-	logPath  string
-	runnerOf map[string]int // runner 條目 ID → 步驟索引
-	stepOf   int            // 目前步驟索引（-1 = Job 級）
+	mu          sync.Mutex
+	manager     *jobManager
+	info        JobInfo
+	lines       []JobLine
+	headSeq     uint64
+	tailSeq     uint64
+	nextSeq     uint64
+	dropped     uint64
+	limit       int
+	stopping    bool
+	cancel      context.CancelFunc
+	done        chan struct{}
+	logCh       chan string
+	logStop     chan struct{} // 關閉 = 停止接受落盤行
+	logStopOnce sync.Once     // 保證 logStop 只關一次
+	logDone     chan struct{} // 關閉 = logLoop 已退出並完成 flush
+	logPath     string
+	runnerOf    map[string]int // runner 條目 ID → 步驟索引
+	stepOf      int            // 目前步驟索引（-1 = Job 級）
 }
 
 // appendLine 追加一行日誌（限制環形上限、累計丟棄、寫入落盤佇列）。
+//
+// 落盤佇列可能已進入停止狀態（Job 收尾中）或已滿：兩者都只丟棄該行、
+// 不阻塞行程輸出採集，也不向已停止的佇列發送。
 func (j *jobEntry) appendLine(step int, stream runner.StreamKind, at time.Time, text string) JobLine {
 	j.mu.Lock()
 	if j.nextSeq == 0 {
@@ -155,13 +167,21 @@ func (j *jobEntry) appendLine(step int, stream runner.StreamKind, at time.Time, 
 	}
 	j.tailSeq = seq
 	ch := j.logCh
+	stop := j.logStop
 	j.mu.Unlock()
-	if ch != nil {
-		select {
-		case ch <- formatLogLine(at, stream, step, text):
-		default:
-			// 落盤佇列已滿：丟棄此行（不阻塞行程輸出採集）。
-		}
+	if ch == nil || stop == nil {
+		return line
+	}
+	// 先確認尚未停止，再嘗試非阻塞送出；避免向已停止的佇列寫入。
+	select {
+	case <-stop:
+		return line
+	default:
+	}
+	select {
+	case ch <- formatLogLine(at, stream, step, text):
+	default:
+		// 落盤佇列已滿：丟棄此行（不阻塞行程輸出採集）。
 	}
 	return line
 }
@@ -178,17 +198,45 @@ func formatLogLine(at time.Time, stream runner.StreamKind, step int, text string
 }
 
 // logLoop 是單一 Job 的落盤 goroutine。
+//
+// channel 與停止信號在啟動時拷貝為區域變數，避免與 finishJob 對欄位的
+// 讀寫競爭；收到停止信號後會把佇列中已排入的行排空，確保收尾前日誌完整。
 func (j *jobEntry) logLoop(file *os.File) {
 	defer close(j.logDone)
 	w := bufio.NewWriterSize(file, 32*1024)
-	for line := range j.logCh {
+	ch := j.logCh
+	stop := j.logStop
+	writeLine := func(line string) bool {
 		if _, err := w.WriteString(line); err != nil {
-			break
+			return false
 		}
-		if err := w.WriteByte('\n'); err != nil {
-			break
+		return w.WriteByte('\n') == nil
+	}
+	drain := func() {
+		for {
+			select {
+			case line := <-ch:
+				if !writeLine(line) {
+					return
+				}
+			default:
+				return
+			}
 		}
 	}
+	running := true
+	for running {
+		select {
+		case line := <-ch:
+			if !writeLine(line) {
+				running = false
+			}
+		case <-stop:
+			running = false
+		}
+	}
+	// 停止後排空佇列（appendLine 可能已在停止前送出若干行）。
+	drain()
 	_ = w.Flush()
 	_ = file.Sync()
 	_ = file.Close()
@@ -211,11 +259,16 @@ func (jm *jobManager) newJob(kind build.Kind, title string, plan *build.Plan) *j
 			State:     JobRunning,
 			StartedAt: now,
 		},
-		limit:    jm.ringSize,
+		limit:    jm.currentRingSize(),
 		done:     make(chan struct{}),
 		runnerOf: make(map[string]int),
 		stepOf:   -1,
+		// 預設（不落盤）即為「已停止」狀態：logStop 已關閉、logDone 已關閉。
+		logStop: make(chan struct{}),
+		logDone: make(chan struct{}),
 	}
+	close(j.logStop)
+	close(j.logDone)
 	if plan != nil {
 		j.info.Steps = make([]StepStatus, len(plan.Steps))
 		for i := range plan.Steps {
@@ -227,16 +280,13 @@ func (jm *jobManager) newJob(kind build.Kind, title string, plan *build.Plan) *j
 		if file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600); err == nil {
 			j.logPath = path
 			j.logCh = make(chan string, logQueueSize)
+			j.logStop = make(chan struct{})
 			j.logDone = make(chan struct{})
 			go j.logLoop(file)
 			j.mu.Lock()
 			j.info.LogPath = path
 			j.mu.Unlock()
 		}
-	}
-	if j.logCh == nil {
-		j.logDone = make(chan struct{})
-		close(j.logDone)
 	}
 	return j
 }
@@ -320,9 +370,11 @@ func (jm *jobManager) runPlan(ctx context.Context, j *jobEntry, plan *build.Plan
 			break
 		}
 		j.setStep(i, runner.StateStarting, "")
+		// stepOf 會被 SendStdin 在 UI 執行緒（持 j.mu）讀取，故寫入也必須持鎖。
+		j.mu.Lock()
 		j.stepOf = i
-		j.appendLine(-1, runner.StreamSystem, time.Now(),
-			"[job] "+jm.tr("build.stepProgress", "current", i+1, "total", total, "name", step.Name))
+		j.mu.Unlock()
+		jm.writeStepHeader(j, i, total, step)
 
 		stepErr := jm.runStep(ctx, j, i, step)
 		if stepErr != nil {
@@ -578,7 +630,12 @@ func (jm *jobManager) publishInfo(typ EventType, info JobInfo) {
 	jm.bus.Publish(Event{Type: typ, Job: &info})
 }
 
-// finishJob 收斂 Job 終態：更新狀態、關閉日誌、清理保留、通知回呼。
+// finishJob 收斂 Job 終態：更新狀態、停止日志落盤、清理保留、通知回呼。
+//
+// 收尾順序（避免 send-on-closed-channel 與欄位讀寫競爭）：
+//  1. 在 j.mu 內把狀態標記為終態（後續 appendLine 仍可安全追加記憶體行）；
+//  2. 離開鎖後關閉 logStop（sync.Once）並等待 logLoop 關閉 logDone；
+//  3. 之後才清理日誌檔、推送事件與回呼，確保日誌檔在收尾前已 flush。
 func (jm *jobManager) finishJob(j *jobEntry, state JobState, errText string) {
 	j.mu.Lock()
 	if j.info.State == JobDone || j.info.State == JobFailed || j.info.State == JobCanceled {
@@ -589,20 +646,27 @@ func (jm *jobManager) finishJob(j *jobEntry, state JobState, errText string) {
 	j.info.State = state
 	j.info.EndedAt = now
 	j.info.Err = errText
-	if j.logCh != nil {
-		close(j.logCh)
-		j.logCh = nil
-	}
+	stop := j.logStop
+	done := j.logDone
 	logPath := j.info.LogPath
 	j.mu.Unlock()
-	if j.logDone != nil {
-		<-j.logDone
+
+	// 先發出停止信號並等待落盤 goroutine 完成 flush；不關閉 logCh。
+	if stop != nil {
+		j.logStopOnce.Do(func() { close(stop) })
+	}
+	if done != nil {
+		<-done
 	}
 	close(j.done)
 
 	jm.mu.Lock()
 	delete(jm.active, j.info.ID)
 	if state == JobFailed && logPath != "" {
+		// 失敗任務日誌永久保留；防禦性初始化（測試或未來直接建構 jobManager 時）。
+		if jm.failedLogs == nil {
+			jm.failedLogs = make(map[string]bool)
+		}
 		jm.failedLogs[logPath] = true
 	}
 	jm.mu.Unlock()
@@ -950,6 +1014,96 @@ func (jm *jobManager) kindTitle(kind build.Kind) string {
 		key = "settings.install.action"
 	}
 	return jm.tr(key)
+}
+
+// commandEchoMaxRunes 是 exec 回顯行的字元上限；超長命令截斷中段但保留
+// 頭（程式與前段參數）與尾（輸出目標、套件路徑等關鍵參數）。
+const commandEchoMaxRunes = 2000
+
+// writeStepHeader 在步驟開始時寫入日誌系統行。
+//
+// 對 OpCmd 步驟寫出審計所需的完整命令資訊（docs/architecture.md §8.3.4）：
+//
+//	[job] step 2/5: <名稱>
+//	[job] exec: go build -tags a,b -o build/x.exe .
+//	[job] cwd: <工作目錄>
+//
+// 參數中的敏感值以 *** 遮蔽；Env 一律不記錄（可能含 token/密碼）。
+// OpFunc 步驟沒有外部命令，維持原本的進度行。
+func (jm *jobManager) writeStepHeader(j *jobEntry, index, total int, step build.Step) {
+	now := time.Now()
+	if step.Op != build.OpCmd {
+		j.appendLine(-1, runner.StreamSystem, now,
+			"[job] "+jm.tr("build.stepProgress", "current", index+1, "total", total, "name", step.Name))
+		return
+	}
+	j.appendLine(-1, runner.StreamSystem, now,
+		fmt.Sprintf("[job] step %d/%d: %s", index+1, total, step.Name))
+	j.appendLine(-1, runner.StreamSystem, now, "[job] exec: "+formatCommandEcho(step.Cmd))
+	if dir := strings.TrimSpace(step.Cmd.Dir); dir != "" {
+		j.appendLine(-1, runner.StreamSystem, now, "[job] cwd: "+dir)
+	}
+}
+
+// formatCommandEcho 產生「程式 + argv」的可讀命令字串（供日誌與控制台）。
+//
+// 規則：含空白的參數加雙引號（僅顯示用途）；敏感參數值以 *** 遮蔽（含
+// `--token=值` 與 `--token 值` 兩種形式）；超過 commandEchoMaxRunes 時保留
+// 頭尾、中段以「 … 」省略。
+func formatCommandEcho(spec build.CmdSpec) string {
+	parts := make([]string, 0, len(spec.Args)+1)
+	if program := strings.TrimSpace(spec.Path); program != "" {
+		parts = append(parts, quotePreviewArg(program))
+	}
+	maskNextValue := false
+	for _, arg := range spec.Args {
+		shown := arg
+		if maskNextValue {
+			// 上一個參數是純敏感旗標（如 --auth）：整個值以 *** 取代。
+			shown = "***"
+		} else {
+			shown = maskPreviewArg(arg)
+		}
+		parts = append(parts, quotePreviewArg(shown))
+		maskNextValue = isSensitiveFlag(arg)
+	}
+	return truncateCommandEcho(strings.Join(parts, " "), commandEchoMaxRunes)
+}
+
+// isSensitiveFlag 判斷參數是否為「純敏感旗標」（值在下一個 argv 元素）。
+func isSensitiveFlag(arg string) bool {
+	trimmed := strings.TrimLeft(arg, "-")
+	if trimmed == "" {
+		return false
+	}
+	normalized := strings.ReplaceAll(strings.ToLower(trimmed), "-", "_")
+	for _, key := range sensitiveArgKeys {
+		key = strings.TrimSpace(key)
+		if key != "" && normalized == key {
+			return true
+		}
+	}
+	return false
+}
+
+// truncateCommandEcho 截斷過長命令，保留頭部（約 2/3）與尾部（約 1/3）。
+func truncateCommandEcho(command string, maxRunes int) string {
+	runes := []rune(command)
+	if maxRunes <= 0 || len(runes) <= maxRunes {
+		return command
+	}
+	const ellipsis = " … "
+	ellipsisLen := len([]rune(ellipsis))
+	keep := maxRunes - ellipsisLen
+	if keep < 8 {
+		keep = 8
+	}
+	head := keep * 2 / 3
+	tail := keep - head
+	if tail <= 0 {
+		tail = keep / 3
+	}
+	return string(runes[:head]) + ellipsis + string(runes[len(runes)-tail:])
 }
 
 // containsInt 判斷整數切片是否包含指定值。

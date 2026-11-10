@@ -19,6 +19,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -45,6 +46,11 @@ var (
 	// BuildTime 是構建時間（可空）。
 	BuildTime = ""
 )
+
+// licenseText 是編進二進位的授權全文（Mulan PSL v2），供關於頁「查看許可」顯示。
+//
+//go:embed LICENSE
+var licenseText string
 
 // appName 是應用顯示名（不翻譯）。
 const appName = "GF Build All"
@@ -294,6 +300,7 @@ func pageFactories(a *app.App) []ui.PageFactory {
 		{Key: "about", TitleKey: "nav.about", New: func(host ui.AppHost) fyne.CanvasObject {
 			return ui.NewAboutPage(appRefOf(host, a),
 				ui.WithAboutBuildInfo(Version, Commit, BuildTime),
+				ui.WithAboutLicenseText(func() (string, error) { return licenseText, nil }),
 			)
 		}},
 	}

@@ -146,11 +146,12 @@ type Info struct {
 
 // ErrKind* 是 Info.ErrKind 的合法值。
 const (
-	ErrKindStart  = "start"  // 進程啟動失敗
-	ErrKindExit   = "exit"   // 非零退出
-	ErrKindKilled = "killed" // 被停止請求強制終止
-	ErrKindLost   = "lost"   // 逾時無法確認退出
-	ErrKindDecode = "decode" // 解碼問題（非致命，僅記錄）
+	ErrKindStart     = "start"     // 進程啟動失敗
+	ErrKindExit      = "exit"      // 非零退出
+	ErrKindKilled    = "killed"    // 被停止請求強制終止
+	ErrKindLost      = "lost"      // 逾時無法確認退出
+	ErrKindDecode    = "decode"    // 解碼問題（非致命，僅記錄）
+	ErrKindEscalated = "escalated" // 首次強殺無效、升級整樹強殺後才結束（T31 新增）
 )
 
 // Spec 描述一次要執行的外部命令。
@@ -243,7 +244,13 @@ type Options struct {
 	DefaultGrace time.Duration
 	// MaxLineBytes 是單行上限（預設 64 KiB）。
 	MaxLineBytes int
+	// MaxFinishedEntries 是「已結束執行項目」的保留上限（預設 128，最小 1）。
+	// 超過上限時最舊的已完成條目會從 Manager 移除；日誌檔不受影響（T31 修復）。
+	MaxFinishedEntries int
 }
+
+// DefaultMaxFinishedEntries 是已結束執行項目的預設保留上限。
+const DefaultMaxFinishedEntries = 128
 
 // withDefaults 回傳補上預設值後的 Options，非法值一律回退預設。
 func (o Options) withDefaults() Options {
@@ -261,6 +268,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.MaxLineBytes <= 0 {
 		o.MaxLineBytes = 64 << 10
+	}
+	if o.MaxFinishedEntries <= 0 {
+		o.MaxFinishedEntries = DefaultMaxFinishedEntries
 	}
 	return o
 }

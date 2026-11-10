@@ -327,7 +327,10 @@ func TestCommandTimeout(t *testing.T) {
 		// PATH 已被替換，因此用絕對路徑呼叫 ping（改用系統內建指令避免額外檔案）。
 		fakeToolScript(t, dir, `%SystemRoot%\System32\ping.exe -n 5 127.0.0.1 >nul`)
 	} else {
-		fakeToolScript(t, dir, "sleep 5")
+		// PATH 已被 isolatePATH 換成只含臨時目錄，`sleep` 不會被找到（exit 127），
+		// 因此改用絕對路徑；用 exec 讓 sh 直接替換成 sleep，逾時終止才會殺到
+		// 真正在等待的行程。
+		fakeToolScript(t, dir, "exec "+testSleepBinary(t)+" 5")
 	}
 	isolatePATH(t, dir)
 
@@ -347,6 +350,21 @@ func TestCommandTimeout(t *testing.T) {
 	if elapsed > 5*time.Second {
 		t.Errorf("逾時應在短時間內返回（實測 %s）", elapsed)
 	}
+}
+
+// testSleepBinary 回傳可用的 sleep 絕對路徑。
+//
+// 逾時測試會把 PATH 換成只含臨時目錄，因此腳本內不能用裸 `sleep`（Linux 上
+// 會 exit 127，永遠測不到逾時路徑）。找不到時略過測試而非誤報失敗。
+func testSleepBinary(t *testing.T) string {
+	t.Helper()
+	for _, candidate := range []string{"/bin/sleep", "/usr/bin/sleep"} {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	t.Skip("找不到 /bin/sleep 或 /usr/bin/sleep，略過逾時測試")
+	return ""
 }
 
 // TestDetectSmoke 實際偵測本機工具鏈，確認不會 panic 且結構合理。

@@ -97,6 +97,14 @@ func killProcessFallback(pid int, force bool) error {
 	return runTaskkill(pid)
 }
 
+// killProcessTreeFallback 是「首次強殺無效」後的最後手段（T31 升級路徑）。
+//
+// 再次以 taskkill /PID <pid> /T /F 強制終止整棵進程樹（argv 直傳、不用 /IM）；
+// Job Object 已由 escalateKill 先重試 TerminateJobObject。
+func killProcessTreeFallback(pid int) error {
+	return runTaskkill(pid)
+}
+
 // runTaskkill 以絕對路徑的 taskkill.exe 終止指定 PID 的整棵進程樹。
 //
 // 使用 argv 直傳（不經 shell），且只按 PID（不使用 /IM 以免誤殺同名的其他實例）。

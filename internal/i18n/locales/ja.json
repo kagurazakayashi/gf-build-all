@@ -1,8 +1,8 @@
 {
-  "app.name": "gf-build-all",
+  "app.name": "GF Build All",
   "app.description": "クロスプラットフォームのプロジェクトビルド・実行管理ツール。",
-  "app.windowTitle.withProject": "{projectName} - gf-build-all",
-  "app.windowTitle.noProject": "gf-build-all",
+  "app.windowTitle.withProject": "{projectName} - GF Build All",
+  "app.windowTitle.noProject": "GF Build All",
   "nav.overview": "操作パネル",
   "nav.backend": "バックエンド",
   "nav.frontend": "フロントエンド",

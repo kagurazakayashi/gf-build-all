@@ -132,7 +132,11 @@ type UI struct {
 	cancelBus func()
 	stop      chan struct{}
 	closeOnce sync.Once
-	updating  bool // 語言/主題選單回填時抑制回呼
+
+	// consoleVariant 記錄控制台已同步的主題變體（避免重複重建樣式）；
+	// 初值用「跟隨系統」標記，確保第一次同步一定會設定。
+	consoleVariant fyne.ThemeVariant
+	updating       bool // 語言/主題選單回填時抑制回呼
 
 	initialWidth float32
 }
@@ -150,15 +154,16 @@ func New(a AppHost, pages []PageFactory, opts ...Option) (*UI, error) {
 	snap := a.Snapshot()
 
 	u := &UI{
-		host:         a,
-		bundle:       bundle,
-		lang:         i18n.ParseLang(snap.Lang),
-		themeMode:    snap.Theme,
-		pages:        pages,
-		version:      "1.0.0",
-		stop:         make(chan struct{}),
-		initialWidth: config.DefaultWindowWidth,
-		snap:         snap,
+		host:           a,
+		bundle:         bundle,
+		lang:           i18n.ParseLang(snap.Lang),
+		themeMode:      resolveInitialThemeMode(snap.Theme, a),
+		pages:          pages,
+		version:        "1.0.0",
+		stop:           make(chan struct{}),
+		consoleVariant: ThemeVariantSystem,
+		initialWidth:   config.DefaultWindowWidth,
+		snap:           snap,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -229,9 +234,31 @@ func (u *UI) SetConsoleView(v ConsoleView) {
 		return
 	}
 	u.console = v
+	// 立即以實際套用的變體設定控制台配色：main.go 之後可能仍以
+	// Settings().ThemeVariant()（系統偏好）覆寫，因此 UI 會用 u.consoleVariant
+	// 記錄並在定時器中自動校正（見 syncConsoleVariant）。
+	v.SetVariant(CurrentVariant())
+	u.consoleVariant = CurrentVariant()
 	if u.shell != nil {
 		u.shell.attachConsole(v)
 	}
+}
+
+// syncConsoleVariant 讓控制台配色與目前實際套用的主題變體保持一致。
+//
+// 外部（main.go）以系統偏好設定控制台變體時，在「系統深色 + 應用淺色」的
+// 組合下會與實際主題相反；這裡以實際變體為準並記住已同步值，避免每次
+// 定時器都重建樣式。
+func (u *UI) syncConsoleVariant() {
+	if u.console == nil {
+		return
+	}
+	want := CurrentVariant()
+	if want == u.consoleVariant {
+		return
+	}
+	u.consoleVariant = want
+	u.console.SetVariant(want)
 }
 
 // NavigateTo 切換到指定 Key 的一級頁面（例如 main.go 的快捷入口）。
@@ -292,10 +319,14 @@ func (u *UI) refresh() {
 		u.applyThemeMode(snap.Theme)
 	}
 	// 視窗標題依「語言 + 目前專案」即時更新（--project 開啟或切換專案後）。
-	if title := u.windowTitle(); u.window.Title() != title {
-		u.window.SetTitle(title)
+	if u.window != nil {
+		if title := u.windowTitle(); u.window.Title() != title {
+			u.window.SetTitle(title)
+		}
 	}
-	u.shell.applySnapshot(snap)
+	if u.shell != nil {
+		u.shell.applySnapshot(snap)
+	}
 }
 
 // snapshot 回傳最近一次快照。
@@ -308,8 +339,12 @@ func (u *UI) snapshot() app.Snapshot {
 // applyLanguage 套用介面語言（不重啟 Fyne app、不重建視窗）。
 func (u *UI) applyLanguage(lang i18n.Lang) {
 	u.lang = lang
-	u.window.SetTitle(u.windowTitle())
-	u.shell.applyLang()
+	if u.window != nil {
+		u.window.SetTitle(u.windowTitle())
+	}
+	if u.shell != nil {
+		u.shell.applyLang()
+	}
 	if u.console != nil {
 		u.console.SetLang(lang)
 	}
@@ -322,9 +357,18 @@ func (u *UI) applyThemeMode(mode string) {
 	}
 	u.themeMode = mode
 	u.theme = ApplyTheme(u.fyneApp, mode)
-	u.shell.refreshColors()
+	if u.shell != nil {
+		u.shell.refreshColors()
+		// 已建立的頁面控件多半在構造期就套用了舊變體的顏色（PageHeader 標題、
+		// InfoBar 背景、徽章…），換主題後必須重建，否則會出現深色字畫在淺色底
+		// 之類的低對比組合。頁面表單狀態在換主題時重建，屬可接受的取捨。
+		u.shell.rebuildPagesForTheme()
+	}
 	if u.console != nil {
-		u.console.SetVariant(u.fyneApp.Settings().ThemeVariant())
+		// 控制台取色需用實際套用的變體，不能用系統偏好（Linux 深色桌面 +
+		// 應用淺色時兩者相反）。
+		u.consoleVariant = CurrentVariant()
+		u.console.SetVariant(u.consoleVariant)
 	}
 }
 
@@ -336,7 +380,9 @@ func (u *UI) setLanguage(code string) {
 		return
 	}
 	u.applyLanguage(i18n.ParseLang(code))
-	u.shell.infoBar.Show(SevInfo, u.tr("language.changed"), 6*time.Second)
+	if u.shell != nil {
+		u.shell.infoBar.Show(SevInfo, u.tr("language.changed"), 6*time.Second)
+	}
 }
 
 // setTheme 由頂部欄主題選單與設定頁呼叫。
@@ -347,8 +393,10 @@ func (u *UI) setTheme(mode string) {
 		return
 	}
 	u.applyThemeMode(mode)
-	name := u.tr(themeLabelKey(mode))
-	u.shell.infoBar.Show(SevInfo, u.tr("theme.changed", "theme", name), 6*time.Second)
+	if u.shell != nil {
+		name := u.tr(themeLabelKey(mode))
+		u.shell.infoBar.Show(SevInfo, u.tr("theme.changed", "theme", name), 6*time.Second)
+	}
 }
 
 // themeLabelKey 回傳主題模式的 i18n 鍵。
@@ -381,6 +429,9 @@ func langLabelKey(lang i18n.Lang) string {
 func (u *UI) showResultError(res app.Result) {
 	text := u.tr("error.unknown")
 	key := "error.unknown"
+	if u.shell == nil {
+		return
+	}
 	if res.Err != nil && res.Err.Key != "" {
 		key = res.Err.Key
 		text = u.tr(key)
@@ -425,6 +476,7 @@ func (u *UI) loop() {
 			}
 		case <-statusTick.C:
 			fyne.Do(func() {
+				u.syncConsoleVariant()
 				u.shell.applyResponsive()
 				u.shell.status.refreshDurations()
 			})
@@ -524,6 +576,37 @@ func (u *UI) restoreWindowState() {
 	u.window.Resize(fyne.NewSize(w, h))
 	u.window.CenterOnScreen()
 	applyWindowPlacement(u.window, ws)
+}
+
+// resolveInitialThemeMode 決定啟動時要套用的主題模式。
+//
+// 順序：app 快照 → app 設定（若宿主提供 Config）→ 跟隨系統。必須在建立
+// shell 與頁面之前決定並套用，否則頁面會在錯誤的變體下取色（例如 Linux
+// 系統深色 + 應用淺色時，頁面標題會拿到深色文字畫在淺色底上）。
+func resolveInitialThemeMode(snapshotMode string, host AppHost) string {
+	if mode := canonicalThemeMode(snapshotMode); mode != "" {
+		return mode
+	}
+	if cfg := configOf(host); cfg != nil {
+		if mode := canonicalThemeMode(cfg.Theme); mode != "" {
+			return mode
+		}
+	}
+	return config.ThemeSystem
+}
+
+// canonicalThemeMode 把字串正規化為三種合法主題模式；無法辨識回傳空字串。
+func canonicalThemeMode(mode string) string {
+	switch mode {
+	case config.ThemeLight:
+		return config.ThemeLight
+	case config.ThemeDark:
+		return config.ThemeDark
+	case config.ThemeSystem:
+		return config.ThemeSystem
+	default:
+		return ""
+	}
 }
 
 // configOf 取得 app 目前設定（用於視窗狀態恢復）。

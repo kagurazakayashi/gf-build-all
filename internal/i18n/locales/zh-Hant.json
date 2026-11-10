@@ -1,8 +1,8 @@
 {
-  "app.name": "gf-build-all",
+  "app.name": "GF Build All",
   "app.description": "跨平台專案建置與執行控制工具。",
-  "app.windowTitle.withProject": "{projectName} - gf-build-all",
-  "app.windowTitle.noProject": "gf-build-all",
+  "app.windowTitle.withProject": "{projectName} - GF Build All",
+  "app.windowTitle.noProject": "GF Build All",
   "nav.overview": "操作面板",
   "nav.backend": "後端",
   "nav.frontend": "前端",

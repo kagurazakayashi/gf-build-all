@@ -220,6 +220,40 @@ func (t *Theme) variant(v fyne.ThemeVariant) fyne.ThemeVariant {
 // Palette 回傳本主題目前使用的語意色集合。
 func (t *Theme) Palette(v fyne.ThemeVariant) Palette { return PaletteFor(t.variant(v)) }
 
+// resolveThemeVariant 依「Fyne 回報的系統/呼叫端變體」與「目前實際套用的主題」
+// 求出最終要使用的變體。
+//
+// 這是主題取色的唯一判斷入口：若目前套用的是本專案的 *Theme（不論淺色、
+// 深色或跟隨系統），以它為準；否則退回 Fyne 回報的變體（例如測試或內建主題）。
+func resolveThemeVariant(systemVariant fyne.ThemeVariant, applied fyne.Theme) fyne.ThemeVariant {
+	if th, ok := applied.(*Theme); ok {
+		return th.variant(systemVariant)
+	}
+	if systemVariant != theme.VariantLight && systemVariant != theme.VariantDark {
+		return theme.VariantLight
+	}
+	return systemVariant
+}
+
+// CurrentVariant 回傳「目前畫面實際使用」的主題變體（含強制淺色/深色）。
+//
+// 注意與 fyne.Settings().ThemeVariant() 的差異：後者只反映作業系統偏好，
+// 例如 Linux 的 Adwaita-dark 會回報深色，即使應用設定為淺色。頁面自繪控件
+// 取色必須使用本函式，否則會拿到與實際繪製主題相反的配色。
+func CurrentVariant() fyne.ThemeVariant {
+	app := fyne.CurrentApp()
+	if app == nil || app.Settings() == nil {
+		return theme.VariantLight
+	}
+	return resolveThemeVariant(app.Settings().ThemeVariant(), app.Settings().Theme())
+}
+
+// CurrentPalette 回傳與目前實際套用主題一致的語意色。
+//
+// 頁面與自繪控件應以本函式（或傳入的 palette 回呼，其值來自本函式）在
+// 每次重繪時即時取色，不要在構造期把顏色快照成常數。
+func CurrentPalette() Palette { return PaletteFor(CurrentVariant()) }
+
 // Color 回傳語意色；未列於設計令牌的色名委派給 Fyne 內建主題。
 func (t *Theme) Color(name fyne.ThemeColorName, v fyne.ThemeVariant) color.Color {
 	pal := t.Palette(v)

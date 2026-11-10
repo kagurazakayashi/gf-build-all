@@ -216,3 +216,124 @@ func TestBadgeAndInfoBar(t *testing.T) {
 		t.Error("隱藏後資訊條應不可見")
 	}
 }
+
+// sameColor 比較兩個 color.Color 是否等值（以 NRGBA 正規化）。
+func sameColor(got color.Color, want color.NRGBA) bool {
+	if got == nil {
+		return false
+	}
+	return color.NRGBAModel.Convert(got).(color.NRGBA) == want
+}
+
+// TestResolveThemeVariant 驗證「系統變體 + 實際套用主題」的最終變體判定。
+//
+// 這是 Linux「系統深色 + 應用淺色」缺陷的核心：不能只看系統變體。
+func TestResolveThemeVariant(t *testing.T) {
+	forcedLight := NewTheme(config.ThemeLight)
+	forcedDark := NewTheme(config.ThemeDark)
+	systemMode := NewTheme(config.ThemeSystem)
+	builtin := theme.DefaultTheme()
+
+	cases := []struct {
+		name    string
+		system  fyne.ThemeVariant
+		applied fyne.Theme
+		want    fyne.ThemeVariant
+	}{
+		{"系統深色+應用淺色", theme.VariantDark, forcedLight, theme.VariantLight},
+		{"系統淺色+應用深色", theme.VariantLight, forcedDark, theme.VariantDark},
+		{"系統深色+跟隨系統", theme.VariantDark, systemMode, theme.VariantDark},
+		{"系統淺色+跟隨系統", theme.VariantLight, systemMode, theme.VariantLight},
+		{"系統深色+內建主題", theme.VariantDark, builtin, theme.VariantDark},
+		{"未知系統變體退回淺色", fyne.ThemeVariant(0xFFFF), builtin, theme.VariantLight},
+	}
+	for _, c := range cases {
+		if got := resolveThemeVariant(c.system, c.applied); got != c.want {
+			t.Errorf("%s: resolveThemeVariant = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestCurrentVariantFollowsAppliedTheme 驗證 CurrentVariant 以實際套用主題為準。
+func TestCurrentVariantFollowsAppliedTheme(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+
+	a.Settings().SetTheme(NewTheme(config.ThemeLight))
+	if got := CurrentVariant(); got != theme.VariantLight {
+		t.Errorf("應用淺色時 CurrentVariant = %v, want Light（系統變體應被忽略）", got)
+	}
+	if got, want := pagePalette(), lightPalette; got != want {
+		t.Errorf("應用淺色時 pagePalette 應為 lightPalette")
+	}
+
+	a.Settings().SetTheme(NewTheme(config.ThemeDark))
+	if got := CurrentVariant(); got != theme.VariantDark {
+		t.Errorf("應用深色時 CurrentVariant = %v, want Dark", got)
+	}
+	if got, want := pagePalette(), darkPalette; got != want {
+		t.Errorf("應用深色時 pagePalette 應為 darkPalette")
+	}
+
+	// 跟隨系統時以 Fyne 回報的系統變體為準；無法辨識的值退回淺色。
+	a.Settings().SetTheme(NewTheme(config.ThemeSystem))
+	got := CurrentVariant()
+	if got != theme.VariantLight && got != theme.VariantDark {
+		t.Errorf("跟隨系統時 CurrentVariant = %v，必須是 Light 或 Dark", got)
+	}
+	sys := a.Settings().ThemeVariant()
+	want := sys
+	if sys != theme.VariantLight && sys != theme.VariantDark {
+		want = theme.VariantLight // 測試 app 回報的是「使用者偏好」標記值，退回淺色
+	}
+	if got != want {
+		t.Errorf("跟隨系統時 CurrentVariant = %v, want %v（系統回報 %v）", got, want, sys)
+	}
+}
+
+// TestPageHeaderUsesAppliedVariant 回歸測試：系統深色 + 應用淺色時，
+// PageHeader 標題必須用淺色主題的深色文字，而不是深色主題的淺色文字。
+func TestPageHeaderUsesAppliedVariant(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+
+	forcedLight := NewTheme(config.ThemeLight)
+	// 模擬 Linux：Fyne 回報系統深色，但實際套用的是強制淺色主題。
+	pal := func() Palette { return PaletteFor(resolveThemeVariant(theme.VariantDark, forcedLight)) }
+	h := newPageHeader(pal)
+	h.SetTitle("操作面板")
+	h.RefreshColors()
+	if !sameColor(h.title.Color, lightPalette.TextPrimary) {
+		t.Errorf("標題顏色 = %v, want 淺色 TextPrimary %v", h.title.Color, lightPalette.TextPrimary)
+	}
+
+	// 反向：系統淺色 + 應用深色 → 深色主題文字。
+	forcedDark := NewTheme(config.ThemeDark)
+	palDark := func() Palette { return PaletteFor(resolveThemeVariant(theme.VariantLight, forcedDark)) }
+	h2 := newPageHeader(palDark)
+	h2.SetTitle("操作面板")
+	h2.RefreshColors()
+	if !sameColor(h2.title.Color, darkPalette.TextPrimary) {
+		t.Errorf("標題顏色 = %v, want 深色 TextPrimary %v", h2.title.Color, darkPalette.TextPrimary)
+	}
+}
+
+// TestInfoBarUsesAppliedVariant 回歸測試：系統深色 + 應用淺色時，
+// InfoBar 背景必須用淺色主題的成功底色，而不是深色主題的深綠底。
+func TestInfoBarUsesAppliedVariant(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+
+	forcedLight := NewTheme(config.ThemeLight)
+	pal := func() Palette { return PaletteFor(resolveThemeVariant(theme.VariantDark, forcedLight)) }
+	ib := newInfoBar(pal)
+	ib.Show(SevSuccess, "設定已儲存。", 0)
+	if !sameColor(ib.bg.FillColor, lightPalette.SuccessBG) {
+		t.Errorf("InfoBar 成功背景 = %v, want 淺色 SuccessBG %v", ib.bg.FillColor, lightPalette.SuccessBG)
+	}
+	ib.Show(SevDanger, "失敗", 0)
+	if !sameColor(ib.bg.FillColor, lightPalette.DangerBG) {
+		t.Errorf("InfoBar 錯誤背景 = %v, want 淺色 DangerBG %v", ib.bg.FillColor, lightPalette.DangerBG)
+	}
+	ib.Hide()
+}
