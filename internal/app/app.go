@@ -223,6 +223,11 @@ func New(opts Options) (*App, error) {
 	// 上次專案探測（§5.2：路徑不存在 → 警告 + 清空 Active）。
 	a.restoreActiveProject(cfg)
 
+	// 啟動自動選擇：exe 位於專案（或其子目錄）內時，自動選中「當前所在專案」。
+	// 優先序：--project（main.go 於 New 之後 OpenProject 覆蓋）> containing > Active。
+	// 偵測失敗時靜默保持原狀（不阻斷啟動、不 panic）。
+	a.applyContainingProject(dirs.ExeDir)
+
 	// 工具鏈：headless（--selftest/測試）同步探測；GUI 非同步以避免啟動卡頓。
 	if opts.Headless {
 		tools := env.DetectContext(ctx)
