@@ -11,7 +11,7 @@ Typical use: copy `GFBuildAll.exe` into a repository such as `P:\mt2\backend` (G
 
 ## Features
 
-- **Project detection** — one click recognizes a target repository (`go.mod`, `build.ini`, `go-build-all/`, `frontend/`, `frontend/build.ini`, `flutter-build-all/`, runnable scripts), keeps a recent-project list, and still works as a plain script runner when parts are missing.
+- **Project detection** — one click recognizes a target repository (`go.mod`, `build.ini`, `go-build-all/`, `frontend/`, `frontend/build.ini`, `flutter-build-all/`, runnable scripts), keeps a recent-project list, and still works as a plain script runner when parts are missing. If the executable is started from inside a repository (its root or a subdirectory), the containing project is opened automatically.
 - **Backend quick build** — `go build` with build tags and the debug flags `-gcflags=all=-N -l`, with presets such as *quick build and restart* and *quick build + frontend Web and restart*.
 - **Backend release build** — calls `go-build-all` for one or many platforms, with jobs / analyze / l10n / CGO / version / output name; asks for confirmation because the tool recreates `bin/`.
 - **Frontend build** — calls `flutter-build-all` for Web, Windows, Linux, Android, macOS and iOS (platforms unavailable on the host are grayed out), optional icon generation, Web `base href`, Web font embedding, masked proxy, and multi-platform selection.
@@ -124,7 +124,7 @@ go run ./tools/i18n-extract -lint    # four-language message consistency
 
 ### Open a project
 
-Use the project picker in the top bar, or start with `--project <dir>` (a bare directory argument works too). The application detects the backend, the frontend and the script list, and shows what is missing instead of failing.
+Use the project picker in the top bar, or start with `--project <dir>` (a bare directory argument works too). When the executable is located inside a repository (its root or any subdirectory), the containing project is opened automatically at startup, so no manual selection is needed; if the executable is outside any project, the app stays at *No project selected* and you can pick one or pass `--project`. A containing project takes precedence over the last active project, and `--project` takes precedence over both. The application detects the backend, the frontend and the script list, and shows what is missing instead of failing.
 
 ### Backend builds
 
