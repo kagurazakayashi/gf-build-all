@@ -47,6 +47,12 @@ func DetectContainingProject(startDir string) (root string, ok bool) {
 		// 完整掃描（啟動耗時與防毒掃描成本）。
 		if hasProjectMarkers(current) {
 			if detected, detectErr := project.Detect(current); detectErr == nil && isRealTargetProject(detected) {
+				// 再規範化一次：startDir 經過符號連結時 project.Detect 回傳的
+				// Root 可能是未解析路徑（例如 EvalSymlinks 失敗的連結子路徑），
+				// 這裡以「實際存在的專案根」做最後一次解析，失敗才回退原值。
+				if realRoot, evalErr := filepath.EvalSymlinks(detected.Root); evalErr == nil {
+					return realRoot, true
+				}
 				return detected.Root, true
 			}
 		}

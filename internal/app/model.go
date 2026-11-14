@@ -54,10 +54,30 @@ type JobInfo struct {
 	EndedAt time.Time `json:"endedAt,omitempty"`
 	// Err 是失敗原因（可空）。
 	Err string `json:"err,omitempty"`
-	// LogPath 是落盤日誌檔路徑（Job 完成事件中必填）。
+	// LogPath 是關聯的日誌/腳本檔路徑（v2 起優先指向外部窗口腳本）。
 	LogPath string `json:"logPath,omitempty"`
-	// URL 是服務/除錯行程偵測到的本機 URL。
+	// URL 是服務/除錯行程偵測到的本機 URL（v2 外部窗口不擷取輸出，保留欄位）。
 	URL string `json:"url,omitempty"`
+	// ScriptPath 是外部窗口腳本路徑（cmd/sh；供審計與「開啟腳本」）。
+	ScriptPath string `json:"scriptPath,omitempty"`
+	// PID 是外部窗口任務的程序 ID（服務型任務用；未知時為 0）。
+	PID int `json:"pid,omitempty"`
+	// Warnings 是任務期間的非致命警告（例如終端窗口不可用而降級）。
+	Warnings []string `json:"warnings,omitempty"`
+	// Degraded 為 true 表示本次任務因無法開啟終端窗口而改用內建輸出捕獲。
+	Degraded bool `json:"degraded,omitempty"`
+}
+
+// ServiceStatus 是前後端除錯服務的目前狀態（v2 UI 輪詢用）。
+type ServiceStatus struct {
+	// Backend 是目前後端除錯 Job（未啟動時為零值）。
+	Backend JobInfo `json:"backend"`
+	// BackendRunning 表示後端除錯窗口/行程仍在執行。
+	BackendRunning bool `json:"backendRunning"`
+	// Frontend 是目前前端除錯 Job（未啟動時為零值）。
+	Frontend JobInfo `json:"frontend"`
+	// FrontendRunning 表示前端除錯窗口/行程仍在執行。
+	FrontendRunning bool `json:"frontendRunning"`
 }
 
 // Running 回傳 Job 是否仍在執行（running/stopping）。

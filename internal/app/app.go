@@ -32,6 +32,9 @@ type Options struct {
 	Headless bool
 	// Build 是注入的版本資訊（由 main 以 ldflags 值填入）。
 	Build BuildInfo
+	// TermRunner 是可選的外部終端窗口管理器（由 main 注入 *termrun.Manager 的
+	// adapter；為 nil 時所有命令降級為內建輸出捕獲）。
+	TermRunner any
 	// OnEvent 是可選事件回呼，等價於 Bus.Subscribe。
 	OnEvent func(Event)
 }
@@ -205,8 +208,10 @@ func New(opts Options) (*App, error) {
 		MaxLogFiles:  prefs.SuccessLogKeep,
 	})
 	a.runner = mgr
+	term, _ := normalizeTermRunner(opts.TermRunner)
 	a.jobs = newJobManager(jobConfig{
 		Runner:      mgr,
+		Term:        term,
 		Bus:         a.bus,
 		Bundle:      bundle,
 		Lang:        func() i18n.Lang { return a.Lang() },
@@ -314,15 +319,9 @@ func (a *App) onJobDone(info JobInfo) {
 		a.buildOwner = ""
 	}
 	a.buildMu.Unlock()
-
-	a.mu.Lock()
-	if a.backendJobID == info.ID {
-		a.backendJobID = ""
-	}
-	if a.flutterJobID == info.ID {
-		a.flutterJobID = ""
-	}
-	a.mu.Unlock()
+	// 刻意保留 a.backendJobID / a.flutterJobID：Services() 需要回報「最後一個
+	// 服務 Job」的終態（done/failed/canceled）供 UI 徽章刷新；是否仍在執行由
+	// JobInfo.Running() 判斷，重複啟動也會以 Running() 檢查而非 ID 是否為空。
 }
 
 // refreshHealth 重新彙整自檢問題並推送 EvHealth。
@@ -434,6 +433,23 @@ func cloneProject(p *project.Project) *project.Project {
 
 // Bus 回傳事件匯流排。
 func (a *App) Bus() *Bus { return a.bus }
+
+// SetTermRunner 注入外部終端窗口管理器（v2）。
+//
+// main.go 在建立 *termrun.Manager 後以 adapter 形式注入（value 必須實作
+// app 的 termRunner 介面）；注入前所有命令以內建輸出捕獲降級執行。
+func (a *App) SetTermRunner(tr any) Result {
+	return a.action("set-term-runner", func() Result {
+		runner, ok := normalizeTermRunner(tr)
+		if !ok || runner == nil {
+			return fail(ErrPreflight, "error.featureUnavailable", "termRunner 未實作必要介面")
+		}
+		if a.jobs != nil {
+			a.jobs.setTermRunner(runner)
+		}
+		return okResult("", nil)
+	})
+}
 
 // BuildInfo 回傳注入的版本資訊（關於頁使用）。
 func (a *App) BuildInfo() BuildInfo { return a.buildInfo }
@@ -706,6 +722,13 @@ func (a *App) Shutdown(ctx context.Context) error {
 		if a.jobs != nil {
 			if err := a.jobs.StopAll(grace); err != nil {
 				errs = append(errs, err)
+			}
+			// 停止並釋放外部終端窗口管理器（v2：構建/服務都在獨立窗口中執行）。
+			if tr := a.jobs.termRunner(); tr != nil {
+				tr.StopAll(true)
+				if err := tr.Close(); err != nil {
+					errs = append(errs, err)
+				}
 			}
 		}
 		if a.runner != nil {

@@ -1,10 +1,13 @@
 // 命令 gf-build-all 是「GF Build All」應用程式入口。
 //
 // 責任（docs/architecture.md §6.1）：
-//   - 解析命令列旗標（--version / --project / --selftest / --debug-log）；
-//   - 以 app.New 建立無 UI 依賴的門面；
-//   - 註冊頁面工廠、建立 Fyne 外殼（internal/ui）與控制台檢視；
-//   - 進入 Fyne 事件迴圈，結束後依序釋放 app 資源。
+//   - 解析命令列旗標（--version / --project / --selftest / --selftest-out / --debug-log）；
+//   - 以 app.New 建立無 UI 依賴的門面，並注入外部終端窗口管理器（internal/termrun）；
+//   - 註冊六個頁面、建立 Fyne 外殼（internal/ui）並進入事件迴圈；
+//   - 視窗關閉時依序釋放 app 資源（停止全部外部窗口任務 → Shutdown）。
+//
+// v2 變更：移除了內建控制台（console）與腳本頁；所有構建/執行/除錯都在
+// 獨立可見終端窗口中進行，app 只負責編排與狀態。
 //
 // --selftest 是無視窗模式：不初始化 Fyne，只輸出 JSON 自檢報告後退出，
 // 供 CI 與 Linux 冒煙測試使用（退出碼 0；初始化失敗時 1）。
@@ -30,11 +33,10 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/theme"
 
 	"github.com/kagurazakayashi/gf-build-all/internal/app"
+	"github.com/kagurazakayashi/gf-build-all/internal/termrun"
 	"github.com/kagurazakayashi/gf-build-all/internal/ui"
-	"github.com/kagurazakayashi/gf-build-all/internal/ui/console"
 )
 
 // 版本資訊變數；由 -ldflags -X 覆寫（見檔頭建置說明）。
@@ -65,6 +67,7 @@ func main() {
 		debugLog    = flag.Bool("debug-log", false, "將應用事件寫入日誌目錄的 debug 檔（除錯用）")
 	)
 	flag.Parse()
+
 	buildInfo := app.BuildInfo{
 		AppName:   appName,
 		Version:   Version,
@@ -142,8 +145,6 @@ func runSelfTest(opts app.Options, info app.BuildInfo, projectDir, outPath strin
 }
 
 // writeFileAtomic 以「同目錄臨時檔 + rename」原子寫入檔案。
-//
-// 父目錄不存在時自動建立（0700）；臨時檔與目標同目錄以保證 rename 原子性。
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -199,6 +200,11 @@ func runGUI(opts app.Options, projectDir string, debugLog bool) int {
 		_ = a.Shutdown(ctx)
 	}()
 
+	// 注入外部終端窗口管理器（v2：構建/執行/除錯都在獨立窗口）。
+	if res := injectTermRunner(a); !res.Succeeded() {
+		fmt.Fprintf(os.Stderr, "初始化終端窗口管理器失敗：%s\n", a.ErrorText(res.Err))
+	}
+
 	if debugLog {
 		startDebugLog(a)
 	}
@@ -214,33 +220,23 @@ func runGUI(opts app.Options, projectDir string, debugLog bool) int {
 		fmt.Fprintf(os.Stderr, "建立視窗外殼失敗：%v\n", err)
 		return 1
 	}
-
-	// 底部控制台檢視（資料來源為 app 的 Job 日誌）。
-	view := console.New(console.Options{
-		Bundle:   a.Bundle(),
-		Lang:     a.Lang(),
-		Variant:  theme.VariantLight,
-		Source:   &consoleSource{app: a},
-		MaxLines: consoleMaxLines(a),
-	})
-	view.SetAutoScroll(a.Preferences().DefaultAutoScroll)
-	u.SetConsoleView(view)
-	view.SetWindow(u.Window())
-	if screen := fyne.CurrentApp(); screen != nil && screen.Settings() != nil {
-		view.SetVariant(screen.Settings().ThemeVariant())
-	}
-
 	u.Run()
 	return 0
 }
 
-// consoleMaxLines 回傳控制台記憶體行數上限。
-func consoleMaxLines(a *app.App) int {
-	cfg := a.Config()
-	if cfg != nil && cfg.Limits.LogLines > 0 {
-		return cfg.Limits.LogLines
+// injectTermRunner 建立 internal/termrun 管理器並注入 app（v2）。
+//
+// 管理器負責在獨立可見終端窗口中執行構建/服務命令；若平台沒有可用終端
+// （Linux 無 GUI 終端模擬器），JobManager 會自動降級為內建輸出捕獲。
+func injectTermRunner(a *app.App) app.Result {
+	if a == nil {
+		return app.Result{OK: true}
 	}
-	return 20000
+	manager := termrun.NewManager(termrun.Options{
+		MarkerPoll:  80 * time.Millisecond,
+		KeepScripts: true,
+	})
+	return a.SetTermrunManager(manager)
 }
 
 // startDebugLog 訂閱應用事件並寫入 debug 日誌檔（--debug-log）。
@@ -258,7 +254,16 @@ func startDebugLog(a *app.App) {
 	a.Bus().Subscribe(func(ev app.Event) {
 		line := string(ev.Type)
 		if ev.Job != nil {
-			line += fmt.Sprintf("\tjob=%s\tstate=%s", ev.Job.ID, ev.Job.State)
+			line += fmt.Sprintf("\tjob=%s\tkind=%s\tstate=%s", ev.Job.ID, ev.Job.Kind, ev.Job.State)
+			if ev.Job.Err != "" {
+				line += "\terr=" + ev.Job.Err
+			}
+			if ev.Job.ScriptPath != "" {
+				line += "\tscript=" + ev.Job.ScriptPath
+			}
+		}
+		if ev.Service != nil {
+			line += fmt.Sprintf("\tservice=%s\tstate=%s", ev.Service.ID, ev.Service.State)
 		}
 		if ev.Problem != nil {
 			line += fmt.Sprintf("\tproblem=%s", ev.Problem.Key)
@@ -271,11 +276,8 @@ func startDebugLog(a *app.App) {
 
 // pageFactories 回傳一級頁面工廠清單（順序即左側導覽順序）。
 //
-// 控制台頁由 shell 以共用的 console 檢視建立；此處仍註冊一個空工廠以固定
-// 導覽順序（New 為 nil 時 shell 使用內建控制台頁）。
-//
-// 操作面板 / 後端 / 前端三頁由 internal/ui 的 page_dashboard.go、
-// page_backend.go、page_frontend.go 提供；其餘頁面由各自檔案提供。
+// v2 頁面（6 頁）：操作面板 / 後端 / 前端 / 維護 / 設置 / 關於。
+// 內建控制台與腳本頁已移除（建置與除錯改在獨立終端窗口中執行）。
 func pageFactories(a *app.App) []ui.PageFactory {
 	return []ui.PageFactory{
 		{Key: "overview", TitleKey: "nav.overview", New: func(host ui.AppHost) fyne.CanvasObject {
@@ -287,18 +289,14 @@ func pageFactories(a *app.App) []ui.PageFactory {
 		{Key: "frontend", TitleKey: "nav.frontend", NeedsProject: true, New: func(host ui.AppHost) fyne.CanvasObject {
 			return ui.NewFrontendPage(appRefOf(host, a))
 		}},
-		{Key: "scripts", TitleKey: "nav.scripts", NeedsProject: true, New: func(host ui.AppHost) fyne.CanvasObject {
-			return ui.NewScriptsPage(appRefOf(host, a))
-		}},
 		{Key: "maintenance", TitleKey: "nav.maintenance", NeedsProject: true, New: func(host ui.AppHost) fyne.CanvasObject {
-			return ui.NewMaintenancePage(appRefOf(host, a))
+			return ui.NewMaintenancePage(host)
 		}},
-		{Key: "console", TitleKey: "nav.console"},
 		{Key: "settings", TitleKey: "nav.settings", New: func(host ui.AppHost) fyne.CanvasObject {
-			return ui.NewSettingsPage(appRefOf(host, a))
+			return ui.NewSettingsPage(host)
 		}},
 		{Key: "about", TitleKey: "nav.about", New: func(host ui.AppHost) fyne.CanvasObject {
-			return ui.NewAboutPage(appRefOf(host, a),
+			return ui.NewAboutPage(host,
 				ui.WithAboutBuildInfo(Version, Commit, BuildTime),
 				ui.WithAboutLicenseText(func() (string, error) { return licenseText, nil }),
 			)
@@ -312,59 +310,4 @@ func appRefOf(host ui.AppHost, fallback *app.App) *app.App {
 		return ref
 	}
 	return fallback
-}
-
-// consoleSource 把 app 的 Job 日誌轉接為 console.Source。
-//
-// 控制台顯示「最近一個執行中的 Job；若無則顯示最新結束的 Job」。切換 Job
-// 時以 Seq 偏移量維持單調遞增，避免檢視層誤判為日誌被裁剪。
-type consoleSource struct {
-	app *app.App
-
-	mu    sync.Mutex
-	jobID string
-	base  uint64
-	last  uint64
-}
-
-// Poll 實作 console.Source。
-func (s *consoleSource) Poll(afterSeq uint64, max int) (lines []console.Line, head, tail uint64, dropped int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// 選擇顯示中的 Job：優先最早開始的執行中 Job，否則最新結束的 Job。
-	target := ""
-	if active := s.app.ActiveJobs(); len(active) > 0 {
-		target = active[0].ID
-	} else if jobs := s.app.Jobs(); len(jobs) > 0 {
-		target = jobs[0].ID
-	}
-	if target == "" {
-		return nil, 0, 0, 0
-	}
-	if target != s.jobID {
-		// 切換 Job：把新 Job 的 Seq 接續在已顯示的 Seq 之後。
-		s.base = s.last
-		s.jobID = target
-	}
-	local := uint64(0)
-	if afterSeq > s.base {
-		local = afterSeq - s.base
-	}
-	page := s.app.JobLogs(target, local, max)
-	out := make([]console.Line, 0, len(page.Lines))
-	for _, line := range page.Lines {
-		out = append(out, console.Line{
-			Seq:    s.base + line.Seq,
-			Stream: console.Stream(line.Stream),
-			Text:   line.Text,
-			Time:   line.Time,
-		})
-	}
-	if len(out) > 0 {
-		s.last = out[len(out)-1].Seq
-	}
-	head, tail = s.base+page.HeadSeq, s.base+page.TailSeq
-	dropped = int(page.Dropped)
-	return out, head, tail, dropped
 }

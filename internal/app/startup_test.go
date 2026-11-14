@@ -187,12 +187,26 @@ func TestDetectContainingProjectSymlink(t *testing.T) {
 	}
 	root := tempDir(t)
 	makeRealBackendProject(t, root)
-	link := filepath.Join(tempDir(t), "link")
+	linkParent := tempDir(t)
+	link := filepath.Join(linkParent, "link")
 	if err := os.Symlink(root, link); err != nil {
 		t.Skipf("無法建立符號連結：%v", err)
 	}
-	if got, ok := DetectContainingProject(filepath.Join(link, "sub")); ok && !samePathLoose(got, root) {
-		t.Fatalf("符號連結規範化失敗：%q 應指向 %q", got, root)
+	// 起點必須是真實存在的目錄（EvalSymlinks 需要可解析），因此先建立 sub。
+	sub := filepath.Join(link, "sub")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatalf("建立符號連結下的子目錄失敗：%v", err)
+	}
+	got, ok := DetectContainingProject(sub)
+	if !ok {
+		t.Fatalf("從符號連結子目錄應偵測到專案：%q", sub)
+	}
+	resolvedRoot := root
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		resolvedRoot = real
+	}
+	if !samePathLoose(got, root) && !samePathLoose(got, resolvedRoot) {
+		t.Fatalf("符號連結規範化失敗：%q 應指向 %q（或 %q）", got, root, resolvedRoot)
 	}
 }
 

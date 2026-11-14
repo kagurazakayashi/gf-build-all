@@ -508,118 +508,20 @@ func (a *App) BackendBuildDir() string {
 	return filepath.Join(proj.Root, "build")
 }
 
-// RunBackend 啟動後端服務（同一專案只允許一個實例）。
+// RunBackend 啟動後端服務（v2：改在獨立終端窗口執行；保留舊 API）。
+//
+// 與 StartBackendDebug 等價，但允許指定 exe/工作目錄/參數/環境（相容舊 UI）。
 func (a *App) RunBackend(o RunBackendOptions) Result {
-	return a.action("run-backend", func() Result {
-		proj := a.Project()
-		if proj == nil {
-			return noProjectResult()
-		}
-		if proj.Backend == nil {
-			return notSupportedResult("backend")
-		}
-		// 單實例：已有執行中的後端 Job 則拒絕。
-		a.mu.RLock()
-		runningID := a.backendJobID
-		a.mu.RUnlock()
-		if runningID != "" {
-			if info, ok := a.jobs.Job(runningID); ok && info.Running() {
-				return busyResult(runningID)
-			}
-		}
-		exe := strings.TrimSpace(o.ExePath)
-		if exe == "" {
-			defaultExe, err := a.DefaultBackendExe()
-			if err != nil {
-				return failErr(ErrPreflight, "backend.run.executableRequired", err)
-			}
-			exe = defaultExe
-		}
-		if info, err := os.Stat(exe); err != nil || info.IsDir() {
-			return fail(ErrPreflight, "backend.run.executableRequired", exe)
-		}
-		dir := strings.TrimSpace(o.Dir)
-		if dir == "" {
-			dir = a.BackendBuildDir()
-		}
-		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-			return fail(ErrPreflight, "backend.run.workingDirectoryRequired", dir)
-		}
-		grace := time.Duration(o.StopGraceSeconds) * time.Second
-		_ = grace // 寬限由 runner 預設處理；保留欄位供未來使用。
-		spec := build.CmdSpec{
-			Dir:       dir,
-			Path:      exe,
-			Args:      append([]string(nil), o.Args...),
-			Env:       append([]string(nil), o.Env...),
-			Kind:      build.CmdService,
-			DetectURL: true,
-		}
-		title := filepath.Base(exe)
-		id, err := a.jobs.StartSingle(kindBackendRun, title, spec)
-		if err != nil {
-			return failErr(ErrStart, "error.commandStart", err)
-		}
-		a.mu.Lock()
-		a.backendJobID = id
-		a.mu.Unlock()
-		return okResult(id, nil)
-	})
+	return a.startBackendDebug(o)
 }
 
-// StopBackend 停止目前後端服務（按行程樹策略）。
-func (a *App) StopBackend() Result {
-	return a.action("stop-backend", func() Result {
-		a.mu.RLock()
-		id := a.backendJobID
-		a.mu.RUnlock()
-		if id == "" {
-			return fail(ErrNotFound, "error.processNotFound", "")
-		}
-		if err := a.jobs.Stop(id, false); err != nil {
-			return failErr(ErrExit, "error.processStop", err)
-		}
-		return okResult(id, nil)
-	})
-}
+// StopBackend 停止目前後端服務（v2：kill 終端窗口整棵進程樹）。
+func (a *App) StopBackend() Result { return a.StopBackendDebug() }
 
-// RunFlutter 啟動 flutter run 互動式除錯。
+// RunFlutter 啟動 flutter run 除錯（v2：改在獨立終端窗口執行；保留舊 API）。
 func (a *App) RunFlutter(o build.FlutterRunOptions) Result {
-	return a.action("run-flutter", func() Result {
-		proj := a.Project()
-		if proj == nil {
-			return noProjectResult()
-		}
-		if proj.Frontend == nil {
-			return notSupportedResult("frontend")
-		}
-		a.mu.RLock()
-		runningID := a.flutterJobID
-		a.mu.RUnlock()
-		if runningID != "" {
-			if info, ok := a.jobs.Job(runningID); ok && info.Running() {
-				return busyResult(runningID)
-			}
-		}
-		plan, err := build.FlutterRun(proj, o)
-		if err != nil {
-			return failErr(ErrPreflight, "error.invalidConfig", err)
-		}
-		if plan.ProjectRoot == "" {
-			plan.ProjectRoot = proj.Root
-		}
-		if appErr := a.checkPlan(plan); appErr != nil {
-			return failResult(appErr)
-		}
-		id, err := a.jobs.StartPlan(plan)
-		if err != nil {
-			return failErr(ErrStart, "error.commandStart", err)
-		}
-		a.mu.Lock()
-		a.flutterJobID = id
-		a.mu.Unlock()
-		return okResult(id, nil)
-	})
+	device := strings.TrimSpace(o.Device)
+	return a.StartFrontendDebug(device, o.ExtraArgs)
 }
 
 // RunScript 執行專案內腳本（路徑必須來自 project.Script 白名單）。

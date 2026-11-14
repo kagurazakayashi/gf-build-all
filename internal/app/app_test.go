@@ -200,29 +200,6 @@ func TestBuildHealthProblems(t *testing.T) {
 	}
 }
 
-// TestSplitRunnerID 驗證 runner 條目 ID 解析。
-func TestSplitRunnerID(t *testing.T) {
-	cases := []struct {
-		id     string
-		job    string
-		step   int
-		wantOK bool
-	}{
-		{"backend-quick-1-2#0", "backend-quick-1-2", 0, true},
-		{"frontend-1#12", "frontend-1", 12, true},
-		{"no-separator", "", -1, false},
-		{"#3", "", -1, false},
-		{"job#", "", -1, false},
-		{"job#x", "", -1, false},
-	}
-	for _, tc := range cases {
-		job, step, ok := splitRunnerID(tc.id)
-		if ok != tc.wantOK || job != tc.job || step != tc.step {
-			t.Errorf("splitRunnerID(%q)=(%q,%d,%v)，預期 (%q,%d,%v)", tc.id, job, step, ok, tc.job, tc.step, tc.wantOK)
-		}
-	}
-}
-
 // TestRunnerKindMapping 驗證 build.CmdKind → runner.Kind 映射。
 func TestRunnerKindMapping(t *testing.T) {
 	cases := map[build.CmdKind]runner.Kind{
@@ -235,25 +212,6 @@ func TestRunnerKindMapping(t *testing.T) {
 		if got := runnerKind(in); got != want {
 			t.Errorf("runnerKind(%q)=%v，預期 %v", in, got, want)
 		}
-	}
-}
-
-// TestFormatLogLine 驗證落盤行格式（含 step 前綴與 ANSI 剝離）。
-func TestFormatLogLine(t *testing.T) {
-	at := time.Date(2026, 12, 1, 16, 0, 0, 0, time.Local)
-	line := formatLogLine(at, runner.StreamStdout, 2, "\x1b[31m紅字\x1b[0m")
-	if !strings.Contains(line, "[step 3]") {
-		t.Fatalf("缺少 step 前綴：%s", line)
-	}
-	if strings.Contains(line, "\x1b") {
-		t.Fatalf("ANSI 未被剝離：%q", line)
-	}
-	if !strings.HasSuffix(line, "紅字") {
-		t.Fatalf("文字內容不正確：%q", line)
-	}
-	jobLine := formatLogLine(at, runner.StreamSystem, -1, "系統")
-	if !strings.Contains(jobLine, "[job]") {
-		t.Fatalf("缺少 job 前綴：%s", jobLine)
 	}
 }
 

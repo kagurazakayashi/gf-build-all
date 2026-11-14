@@ -1,15 +1,13 @@
 package app
 
 import (
-	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,53 +17,67 @@ import (
 	"github.com/kagurazakayashi/gf-build-all/internal/runner"
 )
 
-// 應用自訂的 Job 種類（build.Kind 是 string，可容納構建以外的動作）。
+// 應用自訂的 Job 種類（build.Kind 是 string，可容納建置以外的動作）。
 const (
-	// kindBackendRun 是啟動後端服務的 Job。
+	// kindBackendRun 是舊 API（RunBackend）啟動後端服務的 Job。
 	kindBackendRun build.Kind = "backend-run"
+	// kindBackendDebug 是後端除錯服務（外部窗口）。
+	kindBackendDebug build.Kind = "backend-debug"
+	// kindFrontendDebug 是前端除錯（flutter run，外部窗口）。
+	kindFrontendDebug build.Kind = "frontend-debug"
 	// kindInstall 是安裝自身 exe 的 Job。
 	kindInstall build.Kind = "install"
+	// kindScript 是專案腳本執行（與 build.KindScript 相同語意）。
+	kindScript = build.KindScript
 )
 
-// 日誌落盤相關常數。
-const (
-	// logQueueSize 是每個 Job 落盤佇列容量；滿了丟棄並累計。
-	logQueueSize = 4096
-	// maxKeptJobs 是記憶體中保留的已完成 Job 數量上限。
-	maxKeptJobs = 64
-	// hardLogFileCap 是日誌檔硬上限（超過時刪最舊，失敗任務優先保留）。
-	hardLogFileCap = 500
-)
+// maxKeptJobs 是記憶體中保留的已完成 Job 數量上限。
+const maxKeptJobs = 64
 
-// ansiPattern 用於落盤時剝離 ANSI 轉義序列（SGR 與 OSC）。
-var ansiPattern = regexp.MustCompile("\x1b(?:\\[[0-9;?]*[ -/]*[@-~]|\\][^\x07]*\x07|[@-Z\\\\-_])")
+// jobSummaryFileName 是 Job 摘要檔名（位於 logs 目錄）。
+const jobSummaryFileName = "jobs.log"
 
-// jobManager 負責把 build.Plan 映射為 runner 條目執行、聚合 Job 日誌、
-// 落盤、狀態事件推送與保留策略清理。
+// termFallbackTimeout 是降級為 runner 捕獲時等待單一命令的上限（0 = 無上限）。
+//
+// 長建置不設上限，避免誤殺；降級僅用於沒有終端窗口的環境（CI/Linux 無 GUI）。
+const termFallbackTimeout = 0
+
+// jobManager 負責把 build.Plan 編排為「外部終端窗口任務」與「應用內檔案操作」。
+//
+// v2 設計（使用者需求：「移除內置控制台，改為獨立 cmd 窗口」）：
+//   - 連續的 OpCmd 步驟合併為同一個 terminal 窗口（一個窗口內順序執行，窗口內
+//     顯示步驟標題），OpFunc 步驟在 app 內執行；遇 OpFunc 會切分窗口，順序保持。
+//   - 不再於應用內擷取子行程輸出、不再有控制台資料源；JobLogs 只回傳摘要行。
+//   - 每次 Job 的摘要（時間/任務/結果/窗口腳本路徑）追加寫入 <logs>/jobs.log。
+//   - 沒有可用終端時（ErrNoTerminal / termRunner 未注入）降級為 runner 捕獲，
+//     輸出寫入日誌檔，並在 JobInfo 標記 Degraded/Warnings。
 type jobManager struct {
-	mgr    *runner.Manager
-	bus    *Bus
-	bundle *i18n.Bundle
-	lang   func() i18n.Lang
-	dirs   DirInfo
+	mgr *runner.Manager
 
+	mu       sync.Mutex
+	tr       termRunner
+	bus      *Bus
+	bundle   *i18n.Bundle
+	lang     func() i18n.Lang
+	dirs     DirInfo
+	onDone   func(JobInfo)
+	extraEnv func() []string
+
+	jobs    map[string]*jobEntry
+	order   []string // 新到舊
+	active  map[string]*jobEntry
+	nextNum uint64
+
+	// 日誌保留（降級 runner 日誌）與 ring 大小（記憶體摘要行）。
 	logKeep     bool
 	maxLogFiles int
 	ringSize    int
-	onDone      func(JobInfo)
-	extraEnv    func() []string
-
-	mu         sync.Mutex
-	jobs       map[string]*jobEntry
-	order      []string // 新到舊
-	active     map[string]*jobEntry
-	nextNum    uint64
-	failedLogs map[string]bool // 本次執行失敗任務的日誌檔（永久保留）
 }
 
 // jobConfig 是 jobManager 的建構參數。
 type jobConfig struct {
 	Runner      *runner.Manager
+	Term        termRunner
 	Bus         *Bus
 	Bundle      *i18n.Bundle
 	Lang        func() i18n.Lang
@@ -77,22 +89,22 @@ type jobConfig struct {
 	ExtraEnv    func() []string
 }
 
-// newJobManager 建立 Job 管理器並訂閱 runner 事件。
+// newJobManager 建立 Job 管理器。
 func newJobManager(cfg jobConfig) *jobManager {
 	jm := &jobManager{
 		mgr:         cfg.Runner,
+		tr:          cfg.Term,
 		bus:         cfg.Bus,
 		bundle:      cfg.Bundle,
 		lang:        cfg.Lang,
 		dirs:        cfg.Dirs,
+		onDone:      cfg.OnDone,
+		extraEnv:    cfg.ExtraEnv,
 		logKeep:     cfg.LogKeep,
 		maxLogFiles: cfg.MaxLogFiles,
 		ringSize:    cfg.RingSize,
-		onDone:      cfg.OnDone,
-		extraEnv:    cfg.ExtraEnv,
 		jobs:        make(map[string]*jobEntry),
 		active:      make(map[string]*jobEntry),
-		failedLogs:  make(map[string]bool),
 	}
 	if jm.maxLogFiles <= 0 {
 		jm.maxLogFiles = 50
@@ -100,14 +112,25 @@ func newJobManager(cfg jobConfig) *jobManager {
 	if jm.ringSize <= 0 {
 		jm.ringSize = 20000
 	}
-	if jm.mgr != nil {
-		jm.mgr.Subscribe(jm.onRunnerEvent)
-	}
 	return jm
 }
 
-// tr 以當前語言取文案（lang 為 nil 時回退 key）。
-func (jm *jobManager) tr(key string, args ...any) string {
+// setTermRunner 注入外部終端窗口管理器（nil 表示全部降級為 runner 捕獲）。
+func (jm *jobManager) setTermRunner(tr termRunner) {
+	jm.mu.Lock()
+	jm.tr = tr
+	jm.mu.Unlock()
+}
+
+// termRunner 取得目前注入的外部終端管理器（併發安全）。
+func (jm *jobManager) termRunner() termRunner {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	return jm.tr
+}
+
+// tr 以當前語言取文案（bundle 為 nil 時回退 key）。
+func (jm *jobManager) trText(key string, args ...any) string {
 	if jm.bundle == nil || jm.lang == nil {
 		return key
 	}
@@ -115,134 +138,116 @@ func (jm *jobManager) tr(key string, args ...any) string {
 }
 
 // jobEntry 是單一 Job 的記憶體狀態。
-//
-// 落盤佇列的結束採用「停止信號 + WaitGroup 式等待」而非關閉 channel：
-//   - logStop 由 finishJob 經 sync.Once 關閉，代表不再接受新的落盤行；
-//   - appendLine 以 select 同時監聽 logStop 與送出，確保任何時刻都不會
-//     向已關閉的 channel 發送（避免 send-on-closed-channel panic）；
-//   - logLoop 收到 logStop 後先把佇列中已排入的行寫完，再關檔並關閉
-//     logDone，finishJob 等到 logDone 之後才進行後續收尾。
 type jobEntry struct {
-	mu          sync.Mutex
-	manager     *jobManager
-	info        JobInfo
-	lines       []JobLine
-	headSeq     uint64
-	tailSeq     uint64
-	nextSeq     uint64
-	dropped     uint64
-	limit       int
-	stopping    bool
-	cancel      context.CancelFunc
-	done        chan struct{}
-	logCh       chan string
-	logStop     chan struct{} // 關閉 = 停止接受落盤行
-	logStopOnce sync.Once     // 保證 logStop 只關一次
-	logDone     chan struct{} // 關閉 = logLoop 已退出並完成 flush
-	logPath     string
-	runnerOf    map[string]int // runner 條目 ID → 步驟索引
-	stepOf      int            // 目前步驟索引（-1 = Job 級）
+	mu       sync.Mutex
+	manager  *jobManager
+	info     JobInfo
+	lines    []JobLine // 摘要行（非子行程輸出；供 JobLogs 相容）
+	headSeq  uint64
+	tailSeq  uint64
+	nextSeq  uint64
+	limit    int
+	stopping bool
+	cancel   context.CancelFunc
+	done     chan struct{}
+	doneFlag bool
+	termIDs  []string
+	runnerOf map[string]int
+	stepOf   int
 }
 
-// appendLine 追加一行日誌（限制環形上限、累計丟棄、寫入落盤佇列）。
-//
-// 落盤佇列可能已進入停止狀態（Job 收尾中）或已滿：兩者都只丟棄該行、
-// 不阻塞行程輸出採集，也不向已停止的佇列發送。
-func (j *jobEntry) appendLine(step int, stream runner.StreamKind, at time.Time, text string) JobLine {
+// appendNotice 追加一行摘要日誌（只保留最近 limit 行）。
+func (j *jobEntry) appendNotice(step int, text string) {
 	j.mu.Lock()
-	if j.nextSeq == 0 {
-		j.nextSeq = 1
-	}
-	seq := j.nextSeq
 	j.nextSeq++
+	seq := j.nextSeq
 	if j.limit > 0 && len(j.lines) >= j.limit {
-		// 丟棄最舊一行。
 		j.lines = j.lines[1:]
-		j.dropped++
 	}
-	line := JobLine{Seq: seq, Step: step, Stream: stream, Time: at, Text: text}
-	j.lines = append(j.lines, line)
+	j.lines = append(j.lines, JobLine{Seq: seq, Step: step, Stream: runner.StreamSystem, Time: time.Now(), Text: text})
 	if j.headSeq == 0 {
 		j.headSeq = seq
 	}
 	j.tailSeq = seq
-	ch := j.logCh
-	stop := j.logStop
 	j.mu.Unlock()
-	if ch == nil || stop == nil {
-		return line
-	}
-	// 先確認尚未停止，再嘗試非阻塞送出；避免向已停止的佇列寫入。
-	select {
-	case <-stop:
-		return line
-	default:
-	}
-	select {
-	case ch <- formatLogLine(at, stream, step, text):
-	default:
-		// 落盤佇列已滿：丟棄此行（不阻塞行程輸出採集）。
-	}
-	return line
 }
 
-// formatLogLine 產生落盤行：`<ts>\t<STREAM>\t[step N|job] text`（已剝離 ANSI）。
-func formatLogLine(at time.Time, stream runner.StreamKind, step int, text string) string {
-	prefix := "[job]"
-	if step >= 0 {
-		prefix = "[step " + strconv.Itoa(step+1) + "]"
+// addWarning 追加非致命警告（Degraded 由呼叫端另行設定）。
+func (j *jobEntry) addWarning(text string) {
+	if strings.TrimSpace(text) == "" {
+		return
 	}
-	clean := ansiPattern.ReplaceAllString(text, "")
-	clean = strings.ReplaceAll(clean, "\t", "\\t")
-	return at.Format("2006-01-02T15:04:05.000Z07:00") + "\t" + stream.String() + "\t" + prefix + " " + clean
+	j.mu.Lock()
+	j.info.Warnings = append(j.info.Warnings, text)
+	j.mu.Unlock()
 }
 
-// logLoop 是單一 Job 的落盤 goroutine。
-//
-// channel 與停止信號在啟動時拷貝為區域變數，避免與 finishJob 對欄位的
-// 讀寫競爭；收到停止信號後會把佇列中已排入的行排空，確保收尾前日誌完整。
-func (j *jobEntry) logLoop(file *os.File) {
-	defer close(j.logDone)
-	w := bufio.NewWriterSize(file, 32*1024)
-	ch := j.logCh
-	stop := j.logStop
-	writeLine := func(line string) bool {
-		if _, err := w.WriteString(line); err != nil {
-			return false
-		}
-		return w.WriteByte('\n') == nil
+// setStep 更新步驟狀態。
+func (j *jobEntry) setStep(index int, state runner.State, errText string) {
+	if index < 0 {
+		return
 	}
-	drain := func() {
-		for {
-			select {
-			case line := <-ch:
-				if !writeLine(line) {
-					return
-				}
-			default:
-				return
-			}
+	j.mu.Lock()
+	if index < len(j.info.Steps) {
+		j.info.Steps[index].State = state
+		if errText != "" {
+			j.info.Steps[index].Err = errText
 		}
 	}
-	running := true
-	for running {
-		select {
-		case line := <-ch:
-			if !writeLine(line) {
-				running = false
-			}
-		case <-stop:
-			running = false
-		}
+	info := j.infoCopyLocked()
+	j.mu.Unlock()
+	if j.manager != nil {
+		j.manager.publishInfo(EvJobStep, info)
 	}
-	// 停止後排空佇列（appendLine 可能已在停止前送出若干行）。
-	drain()
-	_ = w.Flush()
-	_ = file.Sync()
-	_ = file.Close()
 }
 
-// newJob 建立 Job 條目（含日誌檔）。
+// infoCopyLocked 在持鎖狀態下複製 JobInfo（Steps/Warnings 深拷貝）。
+func (j *jobEntry) infoCopyLocked() JobInfo {
+	info := j.info
+	if len(j.info.Steps) > 0 {
+		info.Steps = append([]StepStatus(nil), j.info.Steps...)
+	}
+	if len(j.info.Warnings) > 0 {
+		info.Warnings = append([]string(nil), j.info.Warnings...)
+	}
+	return info
+}
+
+// infoCopy 回傳 JobInfo 值複本。
+func (j *jobEntry) infoCopy() JobInfo {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.infoCopyLocked()
+}
+
+// isStopping 回傳是否已請求停止。
+func (j *jobEntry) isStopping() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.stopping || j.info.State == JobStopping
+}
+
+// logs 取摘要日誌分頁。
+func (j *jobEntry) logs(sinceSeq uint64, max int) JobLogPage {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	page := JobLogPage{HeadSeq: j.headSeq, TailSeq: j.tailSeq}
+	if len(j.lines) == 0 {
+		return page
+	}
+	start := 0
+	if sinceSeq > 0 {
+		start = sort.Search(len(j.lines), func(i int) bool { return j.lines[i].Seq > sinceSeq })
+	}
+	lines := j.lines[start:]
+	if max > 0 && len(lines) > max {
+		lines = lines[:max]
+	}
+	page.Lines = append([]JobLine(nil), lines...)
+	return page
+}
+
+// newJob 建立 Job 條目。
 func (jm *jobManager) newJob(kind build.Kind, title string, plan *build.Plan) *jobEntry {
 	now := time.Now()
 	jm.mu.Lock()
@@ -263,29 +268,11 @@ func (jm *jobManager) newJob(kind build.Kind, title string, plan *build.Plan) *j
 		done:     make(chan struct{}),
 		runnerOf: make(map[string]int),
 		stepOf:   -1,
-		// 預設（不落盤）即為「已停止」狀態：logStop 已關閉、logDone 已關閉。
-		logStop: make(chan struct{}),
-		logDone: make(chan struct{}),
 	}
-	close(j.logStop)
-	close(j.logDone)
 	if plan != nil {
 		j.info.Steps = make([]StepStatus, len(plan.Steps))
 		for i := range plan.Steps {
 			j.info.Steps[i] = StepStatus{Name: plan.Steps[i].Name, State: runner.StateIdle}
-		}
-	}
-	if jm.dirs.LogDir != "" {
-		path := filepath.Join(jm.dirs.LogDir, id+"-"+now.Format("20060102-150405")+".log")
-		if file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600); err == nil {
-			j.logPath = path
-			j.logCh = make(chan string, logQueueSize)
-			j.logStop = make(chan struct{})
-			j.logDone = make(chan struct{})
-			go j.logLoop(file)
-			j.mu.Lock()
-			j.info.LogPath = path
-			j.mu.Unlock()
 		}
 	}
 	return j
@@ -308,6 +295,29 @@ func sanitizeID(id string) string {
 	return b.String()
 }
 
+// trackActive 將 Job 加入追蹤表。
+func (jm *jobManager) trackActive(j *jobEntry) {
+	j.manager = jm
+	jm.mu.Lock()
+	jm.jobs[j.info.ID] = j
+	jm.active[j.info.ID] = j
+	jm.order = append([]string{j.info.ID}, jm.order...)
+	jm.mu.Unlock()
+}
+
+// publishJob 推送 Job 狀態事件。
+func (jm *jobManager) publishJob(typ EventType, j *jobEntry) {
+	jm.publishInfo(typ, j.infoCopy())
+}
+
+// publishInfo 推送指定 Info 的事件。
+func (jm *jobManager) publishInfo(typ EventType, info JobInfo) {
+	if jm.bus == nil {
+		return
+	}
+	jm.bus.Publish(Event{Type: typ, Job: &info})
+}
+
 // StartPlan 非同步執行一個構建 Plan，回傳 Job ID。
 func (jm *jobManager) StartPlan(plan *build.Plan) (string, error) {
 	if plan == nil {
@@ -325,8 +335,10 @@ func (jm *jobManager) StartPlan(plan *build.Plan) (string, error) {
 	return j.info.ID, nil
 }
 
-// StartSingle 以單一步驟執行一個 build.CmdSpec（服務/腳本/除錯/安裝等）。
+// StartSingle 以單一步驟執行一個 build.CmdSpec（腳本/安裝等）。
 func (jm *jobManager) StartSingle(kind build.Kind, title string, spec build.CmdSpec) (string, error) {
+	extraEnv := jm.extraEnvList()
+	spec.Env = append(spec.Env, extraEnv...)
 	plan := &build.Plan{
 		Kind:  kind,
 		Title: title,
@@ -335,348 +347,434 @@ func (jm *jobManager) StartSingle(kind build.Kind, title string, spec build.CmdS
 	return jm.StartPlan(plan)
 }
 
-// runnerKind 將 build.CmdKind 映射為 runner.Kind（零值視為一次性命令）。
-func runnerKind(kind build.CmdKind) runner.Kind {
-	switch kind {
-	case build.CmdService:
-		return runner.KindService
-	case build.CmdInteractive:
-		return runner.KindInteractive
+// StartWindow 啟動一個「純外部窗口」Job（服務或互動式，如後端/前端除錯）。
+func (jm *jobManager) StartWindow(kind build.Kind, title string, cmds []termCommand, tk termKind) (string, error) {
+	j := jm.newJob(kind, title, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	j.cancel = cancel
+	jm.trackActive(j)
+	go jm.runWindow(ctx, j, cmds, tk)
+	return j.info.ID, nil
+}
+
+// runWindow 執行單一窗口服務/互動式任務（不含 build.Plan 步驟）。
+func (jm *jobManager) runWindow(ctx context.Context, j *jobEntry, cmds []termCommand, tk termKind) {
+	defer func() {
+		if r := recover(); r != nil {
+			jm.finishJob(j, JobFailed, fmt.Sprintf("panic: %v", r))
+		}
+	}()
+	jm.publishJob(EvJobStarted, j)
+	err := jm.runWindowCommands(ctx, j, cmds, tk)
+	switch {
+	case err == nil:
+		jm.finishJob(j, JobDone, "")
+	case j.isStopping() || errors.Is(err, context.Canceled):
+		jm.finishJob(j, JobCanceled, "")
 	default:
-		return runner.KindOneShot
+		jm.finishJob(j, JobFailed, err.Error())
 	}
 }
 
-// runPlan 是 Job 的執行主迴圈（獨立 goroutine）。
+// runWindowCommands 在外部窗口執行命令並等待結果（含降級）。
+func (jm *jobManager) runWindowCommands(ctx context.Context, j *jobEntry, cmds []termCommand, tk termKind) error {
+	tr := jm.termRunner()
+	if tr == nil {
+		jm.markDegraded(j, "app 未注入終端管理器")
+		return jm.runCommandsFallback(ctx, j, cmds)
+	}
+	spec := termSpec{
+		ID:       j.info.ID + "#w1",
+		Title:    j.info.Title,
+		Commands: cmds,
+		Kind:     tk,
+		LogDir:   termLogDir(jm.dirs.LogDir),
+	}
+	info, err := tr.Start(spec)
+	if err != nil {
+		if errors.Is(err, ErrNoTerminal) {
+			jm.markDegraded(j, "無法開啟外部終端窗口")
+			return jm.runCommandsFallback(ctx, j, cmds)
+		}
+		return fmt.Errorf("啟動終端窗口失敗：%w", err)
+	}
+	j.mu.Lock()
+	j.termIDs = append(j.termIDs, spec.ID)
+	j.info.PID = info.PID
+	if info.ScriptPath != "" {
+		j.info.ScriptPath = info.ScriptPath
+		j.info.LogPath = info.ScriptPath
+	}
+	j.info.State = JobRunning
+	j.mu.Unlock()
+	if info.ScriptPath != "" {
+		j.appendNotice(-1, "終端窗口腳本："+info.ScriptPath)
+	}
+	res, waitErr := tr.Wait(ctx, spec.ID)
+	if waitErr != nil {
+		if errors.Is(waitErr, context.Canceled) || errors.Is(waitErr, context.DeadlineExceeded) {
+			return waitErr
+		}
+		return fmt.Errorf("等待終端窗口結束失敗：%w", waitErr)
+	}
+	if res.ScriptPath != "" {
+		j.mu.Lock()
+		j.info.ScriptPath = res.ScriptPath
+		j.info.LogPath = res.ScriptPath
+		j.mu.Unlock()
+	}
+	if res.OK {
+		return nil
+	}
+	failStep := 0
+	if res.FailedStep >= 0 && res.FailedStep < len(cmds) {
+		failStep = res.FailedStep
+	}
+	return fmt.Errorf("%s（exit code %d）", cmds[failStep].Title, res.ExitCode)
+}
+
+// runCommandsFallback 以 runner 捕獲方式執行命令（無終端窗口環境的降級路徑）。
+//
+// 日誌寫入 <logs>/fallback-<jobID>-<n>.log；JobInfo.Degraded=true 並附警告。
+func (jm *jobManager) runCommandsFallback(ctx context.Context, j *jobEntry, cmds []termCommand) error {
+	if jm.mgr == nil {
+		return errors.New("runner 管理器未初始化，無法降級執行")
+	}
+	for i, cmd := range cmds {
+		if j.isStopping() {
+			return context.Canceled
+		}
+		runKind := runner.KindOneShot
+		if i == len(cmds)-1 && j.info.Kind == kindBackendDebug || i == len(cmds)-1 && j.info.Kind == kindBackendRun {
+			runKind = runner.KindService
+		}
+		if j.info.Kind == kindFrontendDebug {
+			runKind = runner.KindInteractive
+		}
+		spec := runner.Spec{
+			ID:        fmt.Sprintf("%s#f%d", j.info.ID, i),
+			Title:     cmd.Title,
+			Dir:       cmd.Dir,
+			Path:      cmd.Path,
+			Args:      append([]string(nil), cmd.Args...),
+			Env:       append(append([]string(nil), cmd.Env...), jm.extraEnvList()...),
+			Kind:      runKind,
+			DetectURL: runKind != runner.KindOneShot,
+			LogPath:   filepath.Join(jm.dirs.LogDir, "fallback-"+j.info.ID+"-"+fmt.Sprintf("%d", i)+".log"),
+		}
+		j.mu.Lock()
+		j.runnerOf[spec.ID] = i
+		j.stepOf = i
+		j.mu.Unlock()
+		if _, err := jm.mgr.Start(spec); err != nil {
+			return fmt.Errorf("%s：%w", cmd.Title, err)
+		}
+		var waitCtx context.Context
+		var cancel context.CancelFunc
+		if termFallbackTimeout > 0 {
+			waitCtx, cancel = context.WithTimeout(ctx, termFallbackTimeout)
+		} else {
+			waitCtx, cancel = context.WithCancel(ctx)
+		}
+		info, err := jm.mgr.Wait(waitCtx, spec.ID)
+		cancel()
+		if err != nil {
+			if errors.Is(err, context.Canceled) && !j.isStopping() {
+				// 上層取消（StopAll）；視為取消。
+				return context.Canceled
+			}
+			return fmt.Errorf("%s：%w", cmd.Title, err)
+		}
+		if info.State == runner.StateFailed {
+			return fmt.Errorf("%s（exit code %d）", cmd.Title, info.ExitCode)
+		}
+	}
+	return nil
+}
+
+// markDegraded 標記降級執行（無終端窗口）。
+func (jm *jobManager) markDegraded(j *jobEntry, reason string) {
+	j.mu.Lock()
+	j.info.Degraded = true
+	j.info.Warnings = append(j.info.Warnings, reason+"：已改用內建輸出捕獲（日誌見 logs/fallback-*.log）")
+	j.mu.Unlock()
+}
+
+// termLogDir 回傳要交給 termrun 的日誌根目錄。
+//
+// termrun 會在傳入的目錄下**自行**建立 `term` 子目錄存放窗口腳本與完成標記
+// （最終路徑 <LogDir>/term/<id>.cmd）。因此 app 只傳 <logs> 根目錄，不可再
+// 事先拼接 `term`，否則會出現 <logs>/term/term/ 的雙層嵌套（T49 修復）。
+func termLogDir(logDir string) string {
+	return strings.TrimSpace(logDir)
+}
+
+// runPlan 是 Plan 的執行主迴圈（獨立 goroutine）。
 func (jm *jobManager) runPlan(ctx context.Context, j *jobEntry, plan *build.Plan) {
 	defer func() {
 		if r := recover(); r != nil {
 			jm.finishJob(j, JobFailed, fmt.Sprintf("panic: %v", r))
 		}
 	}()
-
 	jm.publishJob(EvJobStarted, j)
 	for _, warning := range plan.Warnings {
-		j.appendLine(-1, runner.StreamSystem, time.Now(), "[job] "+warning)
+		j.appendNotice(-1, warning)
 	}
 
 	finalState := JobDone
 	finalErr := ""
 	total := len(plan.Steps)
+	windowNum := 0
+	var pending []int
+
+	flush := func() bool {
+		if len(pending) == 0 {
+			return true
+		}
+		indexes := pending
+		pending = nil
+		windowNum++
+		if err := jm.runCmdSegment(ctx, j, indexes, plan.Steps, windowNum); err != nil {
+			if j.isStopping() || errors.Is(err, context.Canceled) {
+				finalState = JobCanceled
+				return false
+			}
+			finalState = JobFailed
+			finalErr = err.Error()
+			return false
+		}
+		return true
+	}
+
+loop:
 	for i := range plan.Steps {
 		step := plan.Steps[i]
 		if j.isStopping() {
 			finalState = JobCanceled
-			break
+			break loop
 		}
-		j.setStep(i, runner.StateStarting, "")
-		// stepOf 會被 SendStdin 在 UI 執行緒（持 j.mu）讀取，故寫入也必須持鎖。
-		j.mu.Lock()
-		j.stepOf = i
-		j.mu.Unlock()
-		jm.writeStepHeader(j, i, total, step)
-
-		stepErr := jm.runStep(ctx, j, i, step)
-		if stepErr != nil {
-			if j.isStopping() || errors.Is(stepErr, context.Canceled) {
-				finalState = JobCanceled
-				j.setStep(i, runner.StateExited, "")
-				j.appendLine(-1, runner.StreamSystem, time.Now(), "[job] "+jm.tr("notice.taskStopped", "task", step.Name))
-				break
+		switch step.Op {
+		case build.OpCmd:
+			j.setStep(i, runner.StateStarting, "")
+			pending = append(pending, i)
+		case build.OpFunc:
+			if !flush() {
+				break loop
 			}
-			if step.Optional {
-				j.setStep(i, runner.StateFailed, stepErr.Error())
-				j.appendLine(-1, runner.StreamSystem, time.Now(),
-					"[job] "+jm.tr("console.processFailed", "reason", stepErr.Error()))
-				continue
+			j.setStep(i, runner.StateStarting, "")
+			if err := jm.runFuncStep(ctx, j, i, step); err != nil {
+				if j.isStopping() || errors.Is(err, context.Canceled) {
+					finalState = JobCanceled
+					j.setStep(i, runner.StateExited, "")
+					break loop
+				}
+				if step.Optional {
+					j.setStep(i, runner.StateFailed, err.Error())
+					j.addWarning(fmt.Sprintf("%s：%v", step.Name, err))
+					continue
+				}
+				finalState = JobFailed
+				finalErr = fmt.Sprintf("%s：%v", step.Name, err)
+				j.setStep(i, runner.StateFailed, err.Error())
+				j.appendNotice(i, finalErr)
+				break loop
 			}
+			j.setStep(i, runner.StateExited, "")
+		default:
 			finalState = JobFailed
-			finalErr = stepErr.Error()
-			j.setStep(i, runner.StateFailed, stepErr.Error())
-			j.appendLine(-1, runner.StreamSystem, time.Now(), "[job] "+jm.tr("build.stepFailed", "name", step.Name))
-			break
+			finalErr = fmt.Sprintf("未知步驟類型：%d", step.Op)
+			break loop
 		}
-		j.setStep(i, runner.StateExited, "")
+		_ = total
 	}
-	j.appendLine(-1, runner.StreamSystem, time.Now(),
-		"[job] "+jm.tr("status.finishedWithDuration", "duration", formatDuration(time.Since(j.startedAt()))))
+	if finalState == JobDone {
+		flush()
+	}
 	jm.finishJob(j, finalState, finalErr)
 }
 
-// runStep 執行單一步驟並回傳錯誤（nil 表示成功）。
-func (jm *jobManager) runStep(ctx context.Context, j *jobEntry, index int, step build.Step) (err error) {
-	stepCtx := ctx
-	if step.Timeout > 0 {
-		var cancel context.CancelFunc
-		stepCtx, cancel = context.WithTimeout(ctx, step.Timeout)
-		defer cancel()
+// runCmdSegment 把一段連續 OpCmd 步驟交給同一個外部窗口執行。
+func (jm *jobManager) runCmdSegment(ctx context.Context, j *jobEntry, indexes []int, steps []build.Step, windowNum int) error {
+	extraEnv := jm.extraEnvList()
+	cmds := make([]termCommand, 0, len(indexes))
+	for _, idx := range indexes {
+		cmds = append(cmds, termCommandFromBuildStep(steps[idx], extraEnv))
 	}
-	switch step.Op {
-	case build.OpFunc:
-		if step.Fn == nil {
-			return errors.New("步驟缺少 OpFunc 實作")
+	tr := jm.termRunner()
+	if tr == nil {
+		jm.markDegraded(j, "app 未注入終端管理器")
+		return jm.runSegmentFallback(ctx, j, indexes, steps)
+	}
+	spec := termSpec{
+		ID:       fmt.Sprintf("%s#w%d", j.info.ID, windowNum),
+		Title:    j.info.Title,
+		Commands: cmds,
+		Kind:     termOneShot,
+		LogDir:   termLogDir(jm.dirs.LogDir),
+	}
+	info, err := tr.Start(spec)
+	if err != nil {
+		if errors.Is(err, ErrNoTerminal) {
+			jm.markDegraded(j, "無法開啟外部終端窗口")
+			return jm.runSegmentFallback(ctx, j, indexes, steps)
 		}
-		emit := func(text string) {
-			if text == "" {
-				return
-			}
-			for _, raw := range strings.Split(strings.TrimRight(text, "\r\n"), "\n") {
-				j.appendLine(index, runner.StreamSystem, time.Now(), raw)
-			}
+		return fmt.Errorf("啟動終端窗口失敗：%w", err)
+	}
+	j.mu.Lock()
+	j.termIDs = append(j.termIDs, spec.ID)
+	if info.ScriptPath != "" {
+		j.info.ScriptPath = info.ScriptPath
+		j.info.LogPath = info.ScriptPath
+	}
+	j.mu.Unlock()
+
+	res, waitErr := tr.Wait(ctx, spec.ID)
+	if waitErr != nil {
+		if errors.Is(waitErr, context.Canceled) || errors.Is(waitErr, context.DeadlineExceeded) {
+			return waitErr
 		}
-		defer func() {
-			if r := recover(); r != nil {
-				err = fmt.Errorf("步驟發生 panic: %v", r)
-			}
-		}()
-		return step.Fn(stepCtx, emit)
-	case build.OpCmd:
-		// 這裡是 build.CmdSpec → runner.Spec 的唯一映射點。
+		// 窗口在寫入完成標記前被關閉：視為失敗。
+		for _, idx := range indexes {
+			j.setStep(idx, runner.StateFailed, waitErr.Error())
+		}
+		return fmt.Errorf("終端窗口未回報結果：%w", waitErr)
+	}
+	if res.ScriptPath != "" {
+		j.mu.Lock()
+		j.info.ScriptPath = res.ScriptPath
+		j.info.LogPath = res.ScriptPath
+		j.mu.Unlock()
+	}
+	if res.OK {
+		for _, idx := range indexes {
+			j.setStep(idx, runner.StateExited, "")
+		}
+		return nil
+	}
+	failPos := 0
+	if res.FailedStep >= 0 && res.FailedStep < len(indexes) {
+		failPos = res.FailedStep
+	}
+	failIdx := indexes[failPos]
+	errMsg := fmt.Sprintf("%s（exit code %d）", steps[failIdx].Name, res.ExitCode)
+	for pos, idx := range indexes {
+		switch {
+		case pos < failPos:
+			j.setStep(idx, runner.StateExited, "")
+		case pos == failPos:
+			j.setStep(idx, runner.StateFailed, errMsg)
+		default:
+			// 失敗後的步驟未執行，保持 idle。
+			j.setStep(idx, runner.StateIdle, "")
+		}
+	}
+	j.appendNotice(failIdx, errMsg)
+	return errors.New(errMsg)
+}
+
+// runSegmentFallback 以降級 runner 方式執行一段 OpCmd（失敗步驟對應見回傳錯誤）。
+func (jm *jobManager) runSegmentFallback(ctx context.Context, j *jobEntry, indexes []int, steps []build.Step) error {
+	extraEnv := jm.extraEnvList()
+	for pos, idx := range indexes {
+		step := steps[idx]
 		spec := runner.Spec{
-			ID:        fmt.Sprintf("%s#%d", j.info.ID, index),
+			ID:        fmt.Sprintf("%s#f%d", j.info.ID, idx),
 			Title:     step.Name,
 			Dir:       step.Cmd.Dir,
 			Path:      step.Cmd.Path,
 			Args:      append([]string(nil), step.Cmd.Args...),
-			Env:       append(append([]string(nil), step.Cmd.Env...), jm.extraEnvList()...),
+			Env:       append(append([]string(nil), step.Cmd.Env...), extraEnv...),
 			Kind:      runnerKind(step.Cmd.Kind),
 			StdinPipe: step.Cmd.StdinPipe,
 			DetectURL: step.Cmd.DetectURL,
-			RingSize:  jm.currentRingSize(),
+			LogPath:   filepath.Join(jm.dirs.LogDir, "fallback-"+j.info.ID+"-"+fmt.Sprintf("%d", idx)+".log"),
 		}
 		j.mu.Lock()
-		j.runnerOf[spec.ID] = index
+		j.runnerOf[spec.ID] = idx
+		j.stepOf = idx
 		j.mu.Unlock()
-		if jm.mgr == nil {
-			return errors.New("runner 管理器未初始化")
+		if _, err := jm.mgr.Start(spec); err != nil {
+			errMsg := fmt.Sprintf("%s：%v", step.Name, err)
+			j.setStep(idx, runner.StateFailed, errMsg)
+			return errors.New(errMsg)
 		}
-		if _, startErr := jm.mgr.Start(spec); startErr != nil {
-			return startErr
-		}
-		info, waitErr := jm.mgr.Wait(stepCtx, spec.ID)
-		if waitErr != nil {
-			if errors.Is(waitErr, context.DeadlineExceeded) {
-				_ = jm.mgr.Stop(spec.ID, true)
-				return fmt.Errorf("步驟逾時：%s", step.Name)
-			}
-			if errors.Is(waitErr, context.Canceled) {
-				_ = jm.mgr.Stop(spec.ID, false)
+		var waitCtx context.Context
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithCancel(ctx)
+		info, err := jm.mgr.Wait(waitCtx, spec.ID)
+		cancel()
+		if err != nil {
+			if errors.Is(err, context.Canceled) && j.isStopping() {
 				return context.Canceled
 			}
-			// Wait 失敗但行程可能仍在：保守判定為失敗。
-			return waitErr
+			errMsg := fmt.Sprintf("%s：%v", step.Name, err)
+			j.setStep(idx, runner.StateFailed, errMsg)
+			return errors.New(errMsg)
 		}
-		if info.State == runner.StateFailed {
-			if containsInt(step.IgnoreExitCodes, info.ExitCode) {
-				j.setStep(index, runner.StateExited, "")
-				return nil
-			}
-			errText := info.Err
-			if errText == "" {
-				errText = fmt.Sprintf("exit code %d", info.ExitCode)
-			}
-			return errors.New(errText)
+		if info.State == runner.StateFailed && !containsInt(step.IgnoreExitCodes, info.ExitCode) {
+			errMsg := fmt.Sprintf("%s（exit code %d）", step.Name, info.ExitCode)
+			j.setStep(idx, runner.StateFailed, errMsg)
+			return errors.New(errMsg)
 		}
-		return nil
-	default:
-		return fmt.Errorf("未知步驟種類：%d", step.Op)
+		j.setStep(idx, runner.StateExited, "")
+		_ = pos
 	}
+	return nil
 }
 
-// setStep 更新步驟狀態並推送 EvJobStep。
-func (j *jobEntry) setStep(index int, state runner.State, errText string) {
-	j.mu.Lock()
-	if index >= 0 && index < len(j.info.Steps) {
-		j.info.Steps[index].State = state
-		if errText != "" {
-			j.info.Steps[index].Err = errText
+// runFuncStep 在 app 內執行 OpFunc 步驟（檔案操作）。
+func (jm *jobManager) runFuncStep(ctx context.Context, j *jobEntry, index int, step build.Step) (err error) {
+	if step.Fn == nil {
+		return errors.New("步驟缺少 OpFunc 實作")
+	}
+	runCtx := ctx
+	if step.Timeout > 0 {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, step.Timeout)
+		defer cancel()
+	}
+	emit := func(text string) {
+		if strings.TrimSpace(text) == "" {
+			return
+		}
+		for _, line := range strings.Split(strings.TrimRight(text, "\r\n"), "\n") {
+			j.appendNotice(index, line)
 		}
 	}
-	info := j.infoCopyLocked()
-	j.mu.Unlock()
-	if j.manager != nil {
-		j.manager.publishInfo(EvJobStep, info)
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("步驟發生 panic: %v", r)
+		}
+	}()
+	err = step.Fn(runCtx, emit)
+	if err != nil && !step.Optional {
+		j.appendNotice(index, fmt.Sprintf("%s：%v", step.Name, err))
 	}
+	return err
 }
 
-// startedAt 回傳 Job 開始時間。
-func (j *jobEntry) startedAt() time.Time {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.info.StartedAt
-}
-
-// isStopping 回傳是否已請求停止。
-func (j *jobEntry) isStopping() bool {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.stopping || j.info.State == JobStopping
-}
-
-// setStopping 標記停止中。
-func (j *jobEntry) setStopping() {
-	j.mu.Lock()
-	j.stopping = true
-	j.info.State = JobStopping
-	j.mu.Unlock()
-}
-
-// infoCopyLocked 在持鎖狀態下複製 JobInfo（Steps 深拷貝）。
-func (j *jobEntry) infoCopyLocked() JobInfo {
-	info := j.info
-	if len(j.info.Steps) > 0 {
-		info.Steps = append([]StepStatus(nil), j.info.Steps...)
-	}
-	return info
-}
-
-// infoCopy 回傳 JobInfo 值複本。
-func (j *jobEntry) infoCopy() JobInfo {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.infoCopyLocked()
-}
-
-// logs 依 sinceSeq 取增量日誌。
-func (j *jobEntry) logs(sinceSeq uint64, max int) JobLogPage {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	page := JobLogPage{HeadSeq: j.headSeq, TailSeq: j.tailSeq, Dropped: j.dropped}
-	if len(j.lines) == 0 {
-		return page
-	}
-	start := 0
-	if sinceSeq > 0 {
-		// lines 依 Seq 遞增；二分找第一個 Seq > sinceSeq。
-		start = sort.Search(len(j.lines), func(i int) bool { return j.lines[i].Seq > sinceSeq })
-	}
-	lines := j.lines[start:]
-	if max > 0 && len(lines) > max {
-		lines = lines[:max]
-	}
-	page.Lines = append([]JobLine(nil), lines...)
-	return page
-}
-
-// trackActive 將 Job 加入追蹤表並刷新順序。
-func (jm *jobManager) trackActive(j *jobEntry) {
-	jm.mu.Lock()
-	jm.jobs[j.info.ID] = j
-	jm.active[j.info.ID] = j
-	jm.order = append([]string{j.info.ID}, jm.order...)
-	jm.mu.Unlock()
-	j.manager = jm
-}
-
-// extraEnvList 回傳偏好中的附加環境（PATH 前置 + 額外鍵值）。
-func (jm *jobManager) extraEnvList() []string {
-	if jm.extraEnv == nil {
-		return nil
-	}
-	return jm.extraEnv()
-}
-
-// currentRingSize 回傳新 Job 使用的環形緩衝行數。
-func (jm *jobManager) currentRingSize() int {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	return jm.ringSize
-}
-
-// setRingSize 更新新 Job 的環形緩衝行數（不影響已存在的 Job）。
-func (jm *jobManager) setRingSize(n int) {
-	if n <= 0 {
-		return
-	}
-	jm.mu.Lock()
-	jm.ringSize = n
-	jm.mu.Unlock()
-}
-
-// setLogKeep 更新成功任務日誌保留開關與數量上限。
-func (jm *jobManager) setLogKeep(keep bool, maxFiles int) {
-	jm.mu.Lock()
-	jm.logKeep = keep
-	if maxFiles > 0 {
-		jm.maxLogFiles = maxFiles
-	}
-	jm.mu.Unlock()
-}
-
-// retentionConfig 回傳目前的日誌保留策略（併發安全）。
-func (jm *jobManager) retentionConfig() (keep bool, maxFiles int) {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	if jm.maxLogFiles <= 0 {
-		return jm.logKeep, 50
-	}
-	return jm.logKeep, jm.maxLogFiles
-}
-
-// publishJob 推送 Job 狀態事件。
-func (jm *jobManager) publishJob(typ EventType, j *jobEntry) {
-	if jm.bus == nil {
-		return
-	}
-	info := j.infoCopy()
-	jm.bus.Publish(Event{Type: typ, Job: &info})
-}
-
-// publishInfo 由外部提供 Info 推送事件。
-func (jm *jobManager) publishInfo(typ EventType, info JobInfo) {
-	if jm.bus == nil {
-		return
-	}
-	jm.bus.Publish(Event{Type: typ, Job: &info})
-}
-
-// finishJob 收斂 Job 終態：更新狀態、停止日志落盤、清理保留、通知回呼。
-//
-// 收尾順序（避免 send-on-closed-channel 與欄位讀寫競爭）：
-//  1. 在 j.mu 內把狀態標記為終態（後續 appendLine 仍可安全追加記憶體行）；
-//  2. 離開鎖後關閉 logStop（sync.Once）並等待 logLoop 關閉 logDone；
-//  3. 之後才清理日誌檔、推送事件與回呼，確保日誌檔在收尾前已 flush。
+// finishJob 收斂 Job 終態：更新狀態、寫摘要、推送事件、通知回呼。
 func (jm *jobManager) finishJob(j *jobEntry, state JobState, errText string) {
 	j.mu.Lock()
 	if j.info.State == JobDone || j.info.State == JobFailed || j.info.State == JobCanceled {
 		j.mu.Unlock()
 		return
 	}
-	now := time.Now()
 	j.info.State = state
-	j.info.EndedAt = now
+	j.info.EndedAt = time.Now()
 	j.info.Err = errText
-	stop := j.logStop
-	done := j.logDone
-	logPath := j.info.LogPath
+	if !j.doneFlag {
+		j.doneFlag = true
+		close(j.done)
+	}
+	info := j.infoCopyLocked()
 	j.mu.Unlock()
-
-	// 先發出停止信號並等待落盤 goroutine 完成 flush；不關閉 logCh。
-	if stop != nil {
-		j.logStopOnce.Do(func() { close(stop) })
-	}
-	if done != nil {
-		<-done
-	}
-	close(j.done)
 
 	jm.mu.Lock()
 	delete(jm.active, j.info.ID)
-	if state == JobFailed && logPath != "" {
-		// 失敗任務日誌永久保留；防禦性初始化（測試或未來直接建構 jobManager 時）。
-		if jm.failedLogs == nil {
-			jm.failedLogs = make(map[string]bool)
-		}
-		jm.failedLogs[logPath] = true
-	}
 	jm.mu.Unlock()
 
-	info := j.infoCopy()
-	if info.LogPath != "" {
-		j.appendLineFinal(info.LogPath)
-	}
-	// 日誌保留策略（Q-6）。
-	jm.applyRetention(info)
+	jm.writeJobSummary(info)
 	jm.publishInfo(EvJobDone, info)
 	if jm.onDone != nil {
 		jm.onDone(info)
@@ -684,85 +782,42 @@ func (jm *jobManager) finishJob(j *jobEntry, state JobState, errText string) {
 	jm.trimHistory()
 }
 
-// appendLineFinal 在最後追加日誌檔路徑系統行（若仍可寫入則略過）。
-func (j *jobEntry) appendLineFinal(logPath string) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	// 檔案已關閉，僅留記憶體行供 UI 顯示。
-	seq := j.nextSeq
-	if seq == 0 {
-		seq = 1
-	}
-	j.nextSeq++
-	if j.limit > 0 && len(j.lines) >= j.limit {
-		j.lines = j.lines[1:]
-		j.dropped++
-	}
-	j.lines = append(j.lines, JobLine{Seq: seq, Step: -1, Stream: runner.StreamSystem, Time: time.Now(), Text: "[job] log: " + logPath})
-	if j.headSeq == 0 {
-		j.headSeq = seq
-	}
-	j.tailSeq = seq
-}
-
-// applyRetention 依 Q-6 清理日誌檔。
-func (jm *jobManager) applyRetention(info JobInfo) {
-	if jm.dirs.LogDir == "" || info.LogPath == "" {
+// writeJobSummary 追加一行 Job 摘要到 <logs>/jobs.log。
+func (jm *jobManager) writeJobSummary(info JobInfo) {
+	if strings.TrimSpace(jm.dirs.LogDir) == "" {
 		return
 	}
-	keep, _ := jm.retentionConfig()
-	if info.State != JobFailed && !keep {
-		_ = os.Remove(info.LogPath)
+	path := filepath.Join(jm.dirs.LogDir, jobSummaryFileName)
+	line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		info.EndedAt.Format("2006-01-02T15:04:05.000Z07:00"),
+		info.ID,
+		info.Kind,
+		info.State,
+		info.Title,
+		formatDuration(info.EndedAt.Sub(info.StartedAt)),
+		firstNonEmpty(info.ScriptPath, info.LogPath),
+	)
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	if err := os.MkdirAll(jm.dirs.LogDir, 0o700); err != nil {
 		return
 	}
-	jm.pruneLogs()
-}
-
-// pruneLogs 掃描日誌目錄，刪除超出保留數量的舊成功日誌；
-// 本次執行失敗任務的日誌永久保留；檔案總數硬上限 hardLogFileCap。
-func (jm *jobManager) pruneLogs() {
-	entries, err := os.ReadDir(jm.dirs.LogDir)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
 	}
-	type logFile struct {
-		path string
-		mod  time.Time
-	}
-	files := make([]logFile, 0, len(entries))
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".log") {
-			continue
-		}
-		info, statErr := e.Info()
-		if statErr != nil {
-			continue
-		}
-		files = append(files, logFile{path: filepath.Join(jm.dirs.LogDir, e.Name()), mod: info.ModTime()})
-	}
-	sort.Slice(files, func(i, k int) bool { return files[i].mod.After(files[k].mod) })
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	kept := 0
-	_, maxFiles := jm.retentionConfigLocked()
-	for _, f := range files {
-		if jm.failedLogs[f.path] {
-			continue
-		}
-		kept++
-		if kept <= maxFiles && len(files) <= hardLogFileCap {
-			continue
-		}
-		_ = os.Remove(f.path)
-	}
+	defer f.Close()
+	_, _ = f.WriteString(line)
 }
 
-// retentionConfigLocked 是已在持有 jm.mu 時的保留策略讀取。
-func (jm *jobManager) retentionConfigLocked() (keep bool, maxFiles int) {
-	if jm.maxLogFiles <= 0 {
-		return jm.logKeep, 50
+// firstNonEmpty 回傳第一個非空字串。
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
 	}
-	return jm.logKeep, jm.maxLogFiles
+	return ""
 }
 
 // trimHistory 限制記憶體中保留的 Job 數量。
@@ -779,65 +834,7 @@ func (jm *jobManager) trimHistory() {
 	}
 }
 
-// onRunnerEvent 是 runner 全量事件訂閱者：聚合 Job 日誌、URL、服務狀態。
-func (jm *jobManager) onRunnerEvent(ev runner.Event) {
-	jobID, step, ok := splitRunnerID(ev.Info.ID)
-	if !ok {
-		return
-	}
-	j := jm.jobByID(jobID)
-	if j == nil {
-		return
-	}
-	switch ev.Type {
-	case runner.EventLog:
-		if ev.Line != nil {
-			j.appendLine(step, ev.Line.Stream, ev.Line.Time, ev.Line.Text)
-		}
-	case runner.EventURL:
-		j.mu.Lock()
-		if j.info.URL == "" {
-			j.info.URL = ev.Info.URL
-		}
-		info := j.infoCopyLocked()
-		j.mu.Unlock()
-		jm.publishInfo(EvJobURL, info)
-	case runner.EventStarted, runner.EventStopped, runner.EventFailed:
-		if ev.Info.Kind == runner.KindService || ev.Info.Kind == runner.KindInteractive {
-			svc := ev.Info
-			if jm.bus != nil {
-				jm.bus.Publish(Event{Type: EvService, Service: &svc})
-			}
-			j.mu.Lock()
-			if ev.Info.URL != "" && j.info.URL == "" {
-				j.info.URL = ev.Info.URL
-			}
-			j.mu.Unlock()
-		}
-	}
-}
-
-// jobByID 依 ID 取得 Job 條目。
-func (jm *jobManager) jobByID(id string) *jobEntry {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	return jm.jobs[id]
-}
-
-// splitRunnerID 解析 runner 條目 ID `<jobID>#<stepIndex>`。
-func splitRunnerID(id string) (jobID string, step int, ok bool) {
-	i := strings.LastIndex(id, "#")
-	if i <= 0 || i == len(id)-1 {
-		return "", -1, false
-	}
-	n, err := strconv.Atoi(id[i+1:])
-	if err != nil {
-		return "", -1, false
-	}
-	return id[:i], n, true
-}
-
-// Stop 停止指定 Job（force=true 直接強制終止行程樹）。
+// Stop 停止指定 Job（kill 整棵終端窗口進程樹與降級 runner 進程）。
 func (jm *jobManager) Stop(jobID string, force bool) error {
 	j := jm.jobByID(jobID)
 	if j == nil {
@@ -850,26 +847,54 @@ func (jm *jobManager) Stop(jobID string, force bool) error {
 	}
 	j.stopping = true
 	j.info.State = JobStopping
+	termIDs := append([]string(nil), j.termIDs...)
 	runnerIDs := make([]string, 0, len(j.runnerOf))
 	for id := range j.runnerOf {
 		runnerIDs = append(runnerIDs, id)
 	}
 	cancel := j.cancel
 	j.mu.Unlock()
+
 	if cancel != nil {
 		cancel()
 	}
-	jm.publishJob(EvJobStep, j)
+	tr := jm.termRunner()
 	var errs []error
+	for _, id := range termIDs {
+		if tr != nil {
+			if err := tr.Stop(id, force); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
 	for _, id := range runnerIDs {
-		if err := jm.mgr.Stop(id, force); err != nil && !errors.Is(err, runner.ErrNotFound) {
-			errs = append(errs, err)
+		if jm.mgr != nil {
+			if err := jm.mgr.Stop(id, force); err != nil && !errors.Is(err, runner.ErrNotFound) {
+				errs = append(errs, err)
+			}
+		}
+	}
+	// 等待 Job 進入終態（終端窗口 kill 後需要等完成標記/行程回收），
+	// 讓呼叫端回傳後 Services() 能立即反映 stopped。
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer waitCancel()
+	if info, done := jm.waitDone(waitCtx, jobID); !done && info.Running() {
+		// 逾時：再強制停一次，仍不阻塞呼叫端過久。
+		for _, id := range termIDs {
+			if tr != nil {
+				_ = tr.Stop(id, true)
+			}
+		}
+		for _, id := range runnerIDs {
+			if jm.mgr != nil {
+				_ = jm.mgr.Stop(id, true)
+			}
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// StopAll 停止所有執行中的 Job（grace 為整體寬限）。
+// StopAll 停止所有執行中的 Job（grace 內未結束則強制停止）。
 func (jm *jobManager) StopAll(grace time.Duration) error {
 	jm.mu.Lock()
 	active := make([]*jobEntry, 0, len(jm.active))
@@ -886,22 +911,26 @@ func (jm *jobManager) StopAll(grace time.Duration) error {
 			errs = append(errs, err)
 		}
 	}
-	deadline := time.NewTimer(grace)
-	defer deadline.Stop()
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
 	for _, j := range active {
 		select {
 		case <-j.done:
-		case <-deadline.C:
-			// 寬限到期：強制停止剩餘 Job。
+		case <-timer.C:
 			for _, k := range active {
-				if err := jm.Stop(k.info.ID, true); err != nil && !errors.Is(err, runner.ErrNotFound) {
-					errs = append(errs, err)
-				}
+				_ = jm.Stop(k.info.ID, true)
 			}
 			return errors.Join(errs...)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// jobByID 依 ID 取得 Job 條目。
+func (jm *jobManager) jobByID(id string) *jobEntry {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	return jm.jobs[id]
 }
 
 // Job 依 ID 回傳 JobInfo 值複本。
@@ -931,14 +960,7 @@ func (jm *jobManager) Jobs() []JobInfo {
 	return out
 }
 
-// ActiveCount 回傳執行中的 Job 數。
-func (jm *jobManager) ActiveCount() int {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	return len(jm.active)
-}
-
-// ActiveJobs 回傳執行中的 Job 清單。
+// ActiveJobs 回傳執行中的 Job 清單（依開始時間遞增）。
 func (jm *jobManager) ActiveJobs() []JobInfo {
 	jm.mu.Lock()
 	entries := make([]*jobEntry, 0, len(jm.active))
@@ -954,7 +976,14 @@ func (jm *jobManager) ActiveJobs() []JobInfo {
 	return out
 }
 
-// Logs 取 Job 增量日誌。
+// ActiveCount 回傳執行中的 Job 數。
+func (jm *jobManager) ActiveCount() int {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	return len(jm.active)
+}
+
+// Logs 取 Job 摘要日誌（v2 起不含子行程輸出，僅摘要行）。
 func (jm *jobManager) Logs(jobID string, sinceSeq uint64, max int) JobLogPage {
 	j := jm.jobByID(jobID)
 	if j == nil {
@@ -963,32 +992,104 @@ func (jm *jobManager) Logs(jobID string, sinceSeq uint64, max int) JobLogPage {
 	return j.logs(sinceSeq, max)
 }
 
-// SendStdin 轉發 stdin 到互動式 Job 的 runner 條目。
+// SendStdin 在 v2 已不支援（輸入由外部窗口本身處理）。
 func (jm *jobManager) SendStdin(jobID, text string) error {
-	j := jm.jobByID(jobID)
-	if j == nil {
+	if jm.jobByID(jobID) == nil {
 		return runner.ErrNotFound
 	}
-	j.mu.Lock()
-	ids := make([]string, 0, len(j.runnerOf))
-	for id := range j.runnerOf {
-		ids = append(ids, id)
-	}
-	step := j.stepOf
-	j.mu.Unlock()
-	if len(ids) == 0 {
-		return runner.ErrNoStdin
-	}
-	// 取目前步驟的 runner 條目（ID 後綴為步驟索引）。
-	for _, id := range ids {
-		if _, s, ok := splitRunnerID(id); ok && (step < 0 || s == step) {
-			return jm.mgr.SendStdin(id, text)
-		}
-	}
-	return jm.mgr.SendStdin(ids[len(ids)-1], text)
+	return runner.ErrNoStdin
 }
 
-// kindTitle 回傳 Job 種類的預設 (翻譯) 標題。
+// waitDone 等待 Job 進入終態（供一鍵啟動編排使用）。
+func (jm *jobManager) waitDone(ctx context.Context, jobID string) (JobInfo, bool) {
+	j := jm.jobByID(jobID)
+	if j == nil {
+		return JobInfo{}, false
+	}
+	select {
+	case <-j.done:
+		return j.infoCopy(), true
+	case <-ctx.Done():
+		return j.infoCopy(), false
+	}
+}
+
+// currentRingSize 回傳新 Job 的摘要行上限。
+func (jm *jobManager) currentRingSize() int {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	return jm.ringSize
+}
+
+// setRingSize 更新新 Job 的摘要行上限。
+func (jm *jobManager) setRingSize(n int) {
+	if n <= 0 {
+		return
+	}
+	jm.mu.Lock()
+	jm.ringSize = n
+	jm.mu.Unlock()
+}
+
+// setLogKeep 更新降級日誌保留策略。
+func (jm *jobManager) setLogKeep(keep bool, maxFiles int) {
+	jm.mu.Lock()
+	jm.logKeep = keep
+	if maxFiles > 0 {
+		jm.maxLogFiles = maxFiles
+	}
+	jm.mu.Unlock()
+}
+
+// retentionConfig 回傳目前的日誌保留策略。
+func (jm *jobManager) retentionConfig() (keep bool, maxFiles int) {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	if jm.maxLogFiles <= 0 {
+		return jm.logKeep, 50
+	}
+	return jm.logKeep, jm.maxLogFiles
+}
+
+// pruneLogs 清理過舊的降級 runner 日誌（fallback-*.log），保留最新 N 個。
+func (jm *jobManager) pruneLogs() {
+	if strings.TrimSpace(jm.dirs.LogDir) == "" {
+		return
+	}
+	entries, err := os.ReadDir(jm.dirs.LogDir)
+	if err != nil {
+		return
+	}
+	type logFile struct {
+		path string
+		mod  time.Time
+	}
+	files := make([]logFile, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, "fallback-") || !strings.HasSuffix(strings.ToLower(name), ".log") {
+			continue
+		}
+		info, statErr := e.Info()
+		if statErr != nil {
+			continue
+		}
+		files = append(files, logFile{path: filepath.Join(jm.dirs.LogDir, name), mod: info.ModTime()})
+	}
+	if len(files) == 0 {
+		return
+	}
+	sort.Slice(files, func(i, k int) bool { return files[i].mod.After(files[k].mod) })
+	_, maxFiles := jm.retentionConfig()
+	for i := maxFiles; i < len(files); i++ {
+		_ = os.Remove(files[i].path)
+	}
+}
+
+// kindTitle 回傳 Job 種類的預設（翻譯）標題。
 func (jm *jobManager) kindTitle(kind build.Kind) string {
 	key := "status.running"
 	switch kind {
@@ -1008,102 +1109,22 @@ func (jm *jobManager) kindTitle(kind build.Kind) string {
 		key = "nav.scripts"
 	case build.KindFlutterRun:
 		key = "frontend.debug.tab"
-	case kindBackendRun:
-		key = "frontend.debug.start"
+	case kindBackendRun, kindBackendDebug:
+		key = "backend.run.tab"
+	case kindFrontendDebug:
+		key = "frontend.debug.tab"
 	case kindInstall:
 		key = "settings.install.action"
 	}
-	return jm.tr(key)
+	return jm.trText(key)
 }
 
-// commandEchoMaxRunes 是 exec 回顯行的字元上限；超長命令截斷中段但保留
-// 頭（程式與前段參數）與尾（輸出目標、套件路徑等關鍵參數）。
-const commandEchoMaxRunes = 2000
-
-// writeStepHeader 在步驟開始時寫入日誌系統行。
-//
-// 對 OpCmd 步驟寫出審計所需的完整命令資訊（docs/architecture.md §8.3.4）：
-//
-//	[job] step 2/5: <名稱>
-//	[job] exec: go build -tags a,b -o build/x.exe .
-//	[job] cwd: <工作目錄>
-//
-// 參數中的敏感值以 *** 遮蔽；Env 一律不記錄（可能含 token/密碼）。
-// OpFunc 步驟沒有外部命令，維持原本的進度行。
-func (jm *jobManager) writeStepHeader(j *jobEntry, index, total int, step build.Step) {
-	now := time.Now()
-	if step.Op != build.OpCmd {
-		j.appendLine(-1, runner.StreamSystem, now,
-			"[job] "+jm.tr("build.stepProgress", "current", index+1, "total", total, "name", step.Name))
-		return
+// extraEnvList 回傳偏好中的附加環境（PATH 前置 + 額外鍵值）。
+func (jm *jobManager) extraEnvList() []string {
+	if jm.extraEnv == nil {
+		return nil
 	}
-	j.appendLine(-1, runner.StreamSystem, now,
-		fmt.Sprintf("[job] step %d/%d: %s", index+1, total, step.Name))
-	j.appendLine(-1, runner.StreamSystem, now, "[job] exec: "+formatCommandEcho(step.Cmd))
-	if dir := strings.TrimSpace(step.Cmd.Dir); dir != "" {
-		j.appendLine(-1, runner.StreamSystem, now, "[job] cwd: "+dir)
-	}
-}
-
-// formatCommandEcho 產生「程式 + argv」的可讀命令字串（供日誌與控制台）。
-//
-// 規則：含空白的參數加雙引號（僅顯示用途）；敏感參數值以 *** 遮蔽（含
-// `--token=值` 與 `--token 值` 兩種形式）；超過 commandEchoMaxRunes 時保留
-// 頭尾、中段以「 … 」省略。
-func formatCommandEcho(spec build.CmdSpec) string {
-	parts := make([]string, 0, len(spec.Args)+1)
-	if program := strings.TrimSpace(spec.Path); program != "" {
-		parts = append(parts, quotePreviewArg(program))
-	}
-	maskNextValue := false
-	for _, arg := range spec.Args {
-		shown := arg
-		if maskNextValue {
-			// 上一個參數是純敏感旗標（如 --auth）：整個值以 *** 取代。
-			shown = "***"
-		} else {
-			shown = maskPreviewArg(arg)
-		}
-		parts = append(parts, quotePreviewArg(shown))
-		maskNextValue = isSensitiveFlag(arg)
-	}
-	return truncateCommandEcho(strings.Join(parts, " "), commandEchoMaxRunes)
-}
-
-// isSensitiveFlag 判斷參數是否為「純敏感旗標」（值在下一個 argv 元素）。
-func isSensitiveFlag(arg string) bool {
-	trimmed := strings.TrimLeft(arg, "-")
-	if trimmed == "" {
-		return false
-	}
-	normalized := strings.ReplaceAll(strings.ToLower(trimmed), "-", "_")
-	for _, key := range sensitiveArgKeys {
-		key = strings.TrimSpace(key)
-		if key != "" && normalized == key {
-			return true
-		}
-	}
-	return false
-}
-
-// truncateCommandEcho 截斷過長命令，保留頭部（約 2/3）與尾部（約 1/3）。
-func truncateCommandEcho(command string, maxRunes int) string {
-	runes := []rune(command)
-	if maxRunes <= 0 || len(runes) <= maxRunes {
-		return command
-	}
-	const ellipsis = " … "
-	ellipsisLen := len([]rune(ellipsis))
-	keep := maxRunes - ellipsisLen
-	if keep < 8 {
-		keep = 8
-	}
-	head := keep * 2 / 3
-	tail := keep - head
-	if tail <= 0 {
-		tail = keep / 3
-	}
-	return string(runes[:head]) + ellipsis + string(runes[len(runes)-tail:])
+	return jm.extraEnv()
 }
 
 // containsInt 判斷整數切片是否包含指定值。
@@ -1128,4 +1149,40 @@ func formatDuration(d time.Duration) string {
 		return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
 	}
 	return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
+}
+
+// runnerKind 將 build.CmdKind 映射為 runner.Kind（降級路徑使用）。
+func runnerKind(kind build.CmdKind) runner.Kind {
+	switch kind {
+	case build.CmdService:
+		return runner.KindService
+	case build.CmdInteractive:
+		return runner.KindInteractive
+	default:
+		return runner.KindOneShot
+	}
+}
+
+// jobSummaryJSON 是 jobs.log 的可選 JSON 形式（保留給未來需要結構化摘要時）。
+type jobSummaryJSON struct {
+	Time       string `json:"time"`
+	ID         string `json:"id"`
+	Kind       string `json:"kind"`
+	State      string `json:"state"`
+	Title      string `json:"title"`
+	Duration   string `json:"duration"`
+	ScriptPath string `json:"scriptPath,omitempty"`
+}
+
+// MarshalJobSummary 回傳單一 Job 的 JSON 摘要（測試/診斷用）。
+func MarshalJobSummary(info JobInfo) ([]byte, error) {
+	return json.Marshal(jobSummaryJSON{
+		Time:       info.EndedAt.Format(time.RFC3339),
+		ID:         info.ID,
+		Kind:       string(info.Kind),
+		State:      string(info.State),
+		Title:      info.Title,
+		Duration:   formatDuration(info.EndedAt.Sub(info.StartedAt)),
+		ScriptPath: firstNonEmpty(info.ScriptPath, info.LogPath),
+	})
 }
