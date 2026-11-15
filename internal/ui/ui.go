@@ -85,17 +85,6 @@ type Page interface {
 	OnHide()
 }
 
-// ConsoleView 是底部控制台 dock 對 internal/ui/console 的消費側介面。
-//
-// 只宣告 shell 真正會呼叫的方法，避免 shell 依賴 console 套件的完整 API。
-type ConsoleView interface {
-	CanvasObject() fyne.CanvasObject
-	Refresh()
-	Clear()
-	SetLang(i18n.Lang)
-	SetVariant(fyne.ThemeVariant)
-}
-
 // Option 是 ui.New 的選擇性設定。
 type Option func(*UI)
 
@@ -124,8 +113,6 @@ type UI struct {
 	pages []PageFactory
 	shell *shell
 
-	console ConsoleView // 由 main.go 以 SetConsoleView 注入（可為 nil）
-
 	snapMu sync.Mutex
 	snap   app.Snapshot
 
@@ -133,10 +120,7 @@ type UI struct {
 	stop      chan struct{}
 	closeOnce sync.Once
 
-	// consoleVariant 記錄控制台已同步的主題變體（避免重複重建樣式）；
-	// 初值用「跟隨系統」標記，確保第一次同步一定會設定。
-	consoleVariant fyne.ThemeVariant
-	updating       bool // 語言/主題選單回填時抑制回呼
+	updating bool // 語言/主題選單回填時抑制回呼
 
 	initialWidth float32
 }
@@ -154,16 +138,15 @@ func New(a AppHost, pages []PageFactory, opts ...Option) (*UI, error) {
 	snap := a.Snapshot()
 
 	u := &UI{
-		host:           a,
-		bundle:         bundle,
-		lang:           i18n.ParseLang(snap.Lang),
-		themeMode:      resolveInitialThemeMode(snap.Theme, a),
-		pages:          pages,
-		version:        "1.0.0",
-		stop:           make(chan struct{}),
-		consoleVariant: ThemeVariantSystem,
-		initialWidth:   config.DefaultWindowWidth,
-		snap:           snap,
+		host:         a,
+		bundle:       bundle,
+		lang:         i18n.ParseLang(snap.Lang),
+		themeMode:    resolveInitialThemeMode(snap.Theme, a),
+		pages:        pages,
+		version:      "1.0.0",
+		stop:         make(chan struct{}),
+		initialWidth: config.DefaultWindowWidth,
+		snap:         snap,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -224,43 +207,6 @@ func (u *UI) Lang() i18n.Lang { return u.lang }
 // Host 回傳 app 門面。
 func (u *UI) Host() AppHost { return u.host }
 
-// SetConsoleView 注入底部控制台檢視。
-//
-// main.go 建立 console.New(...) 後呼叫本方法；shell 會把檢視放進底部 dock，
-// 並在進入「控制台」頁時把它移到頁面內容區（同一物件不在兩處同時顯示）。
-// 必須在 ui.Run 之前（Fyne 事件迴圈啟動前）於主 goroutine 呼叫。
-func (u *UI) SetConsoleView(v ConsoleView) {
-	if v == nil {
-		return
-	}
-	u.console = v
-	// 立即以實際套用的變體設定控制台配色：main.go 之後可能仍以
-	// Settings().ThemeVariant()（系統偏好）覆寫，因此 UI 會用 u.consoleVariant
-	// 記錄並在定時器中自動校正（見 syncConsoleVariant）。
-	v.SetVariant(CurrentVariant())
-	u.consoleVariant = CurrentVariant()
-	if u.shell != nil {
-		u.shell.attachConsole(v)
-	}
-}
-
-// syncConsoleVariant 讓控制台配色與目前實際套用的主題變體保持一致。
-//
-// 外部（main.go）以系統偏好設定控制台變體時，在「系統深色 + 應用淺色」的
-// 組合下會與實際主題相反；這裡以實際變體為準並記住已同步值，避免每次
-// 定時器都重建樣式。
-func (u *UI) syncConsoleVariant() {
-	if u.console == nil {
-		return
-	}
-	want := CurrentVariant()
-	if want == u.consoleVariant {
-		return
-	}
-	u.consoleVariant = want
-	u.console.SetVariant(want)
-}
-
 // NavigateTo 切換到指定 Key 的一級頁面（例如 main.go 的快捷入口）。
 func (u *UI) NavigateTo(key string) {
 	if u.shell == nil {
@@ -297,12 +243,21 @@ func (u *UI) palette() Palette {
 }
 
 // onEvent 是 app.Bus 的回呼：只排入一次刷新，不做 I/O、不阻塞。
+//
+// 任務開始/結束與服務狀態變化時，外部命令窗口可能搶走前景焦點，導致使用者
+// 回到 GUI 的第一次點擊被吞；因此在 fyne.Do 內主動把主視窗帶回前台。
 func (u *UI) onEvent(ev app.Event) {
 	if ev.Type == app.EvJobLine {
-		// 逐行事件只用於「有新輸出」指示；實際渲染由控制台 50ms 輪詢完成。
+		// v2 已無內建控制台：逐行事件不再需要觸發 UI 刷新（輸出在外部窗口）。
 		return
 	}
-	fyne.Do(func() { u.refresh() })
+	refocus := ev.Type == app.EvJobStarted || ev.Type == app.EvJobDone || ev.Type == app.EvService
+	fyne.Do(func() {
+		u.refresh()
+		if refocus && u.window != nil {
+			u.window.RequestFocus()
+		}
+	})
 }
 
 // refresh 重新取得 app 快照並更新受影響控件（必須在 Fyne 主 goroutine）。
@@ -345,9 +300,6 @@ func (u *UI) applyLanguage(lang i18n.Lang) {
 	if u.shell != nil {
 		u.shell.applyLang()
 	}
-	if u.console != nil {
-		u.console.SetLang(lang)
-	}
 }
 
 // applyThemeMode 立即套用主題模式並重繪自繪顏色。
@@ -364,12 +316,7 @@ func (u *UI) applyThemeMode(mode string) {
 		// 之類的低對比組合。頁面表單狀態在換主題時重建，屬可接受的取捨。
 		u.shell.rebuildPagesForTheme()
 	}
-	if u.console != nil {
-		// 控制台取色需用實際套用的變體，不能用系統偏好（Linux 深色桌面 +
-		// 應用淺色時兩者相反）。
-		u.consoleVariant = CurrentVariant()
-		u.console.SetVariant(u.consoleVariant)
-	}
+
 }
 
 // setLanguage 由頂部欄語言選單呼叫。
@@ -425,22 +372,21 @@ func langLabelKey(lang i18n.Lang) string {
 	}
 }
 
-// showResultError 以資訊條顯示 app.Result 的錯誤（含「查看詳情」入口）。
+// showResultError 以資訊條顯示 app.Result 的錯誤。
+//
+// v2 已無內建控制台：錯誤詳細資料（命令/退出碼/日誌路徑）由各頁自己的
+// 結果對話框呈現，這裡只顯示可讀訊息。
 func (u *UI) showResultError(res app.Result) {
 	text := u.tr("error.unknown")
-	key := "error.unknown"
 	if u.shell == nil {
 		return
 	}
 	if res.Err != nil && res.Err.Key != "" {
-		key = res.Err.Key
-		text = u.tr(key)
+		text = u.tr(res.Err.Key)
 	} else if res.Err != nil && res.Err.Detail != "" {
 		text = res.Err.Detail
 	}
-	u.shell.infoBar.ShowError(text, u.tr("action.viewDetails"), func() {
-		u.shell.selectByKey("console")
-	})
+	u.shell.infoBar.ShowError(text, "", nil)
 }
 
 // windowTitle 依目前語言與專案計算視窗標題。
@@ -459,26 +405,25 @@ func (u *UI) windowTitle() string {
 	return u.tr("app.windowTitle.withProject", "projectName", projectName)
 }
 
-// loop 是外殼的定時器：50ms 推進控制台輪詢、500ms 更新狀態列與窄窗判斷。
+// loop 是外殼的定時器：500ms 更新狀態列、服務狀態與窄窗判斷。
+//
+// v2 沒有內建控制台，因此不再有 50ms 的日誌輪詢；需要即時狀態的頁面
+// （如操作面板的快捷控制）自行用短週期刷新，見 page_dashboard.go。
 func (u *UI) loop() {
-	consoleTick := time.NewTicker(50 * time.Millisecond)
 	statusTick := time.NewTicker(500 * time.Millisecond)
-	defer consoleTick.Stop()
 	defer statusTick.Stop()
 	for {
 		select {
 		case <-u.stop:
 			return
-		case <-consoleTick.C:
-			if u.console != nil {
-				// console.View.Refresh 內部自行以 fyne.Do 更新，可從背景呼叫。
-				u.console.Refresh()
-			}
 		case <-statusTick.C:
 			fyne.Do(func() {
-				u.syncConsoleVariant()
+				if u.shell == nil {
+					return
+				}
 				u.shell.applyResponsive()
 				u.shell.status.refreshDurations()
+				callPageRefresh(u.shell.currentPageOwner())
 			})
 		}
 	}
@@ -654,14 +599,7 @@ func (u *UI) registerShortcuts() {
 		u.host.RefreshTools()
 		u.refresh()
 	})
-	// Ctrl+L：清空控制台檢視（不刪除落盤日誌）。
-	add(fyne.KeyL, fyne.KeyModifierControl, func() {
-		if u.console != nil {
-			u.console.Clear()
-		}
-	})
-	// Ctrl+反引號：展開／折疊底部控制台；窄窗開啟控制台頁。
-	add(fyne.KeyBackTick, fyne.KeyModifierControl, func() { u.shell.toggleConsole() })
+
 	// Ctrl+B／Ctrl+Shift+B：導覽到後端頁（不直接啟動建置）。
 	add(fyne.KeyB, fyne.KeyModifierControl, func() { u.shell.selectByKey("backend") })
 	add(fyne.KeyB, fyne.KeyModifierControl|fyne.KeyModifierShift, func() { u.shell.selectByKey("backend") })
@@ -680,8 +618,7 @@ func (u *UI) showShortcutsHelp() {
 		"Ctrl+Shift+B\t" + u.tr("shortcuts.description.release"),
 		"F5\t" + u.tr("shortcuts.description.run"),
 		"Shift+F5\t" + u.tr("shortcuts.description.stop"),
-		"Ctrl+`\t" + u.tr("shortcuts.description.consoleToggle"),
-		"Ctrl+L\t" + u.tr("shortcuts.description.escape"),
+
 		"Esc\t" + u.tr("shortcuts.description.escape"),
 		"F1\t" + u.tr("shortcuts.description.help"),
 	}

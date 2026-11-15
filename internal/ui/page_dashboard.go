@@ -13,6 +13,7 @@ package ui
 // 透過 fyne.Do 排入處理，與 page_maintenance.go 的模式一致。
 
 import (
+	"context"
 	"runtime"
 	"strings"
 	"time"
@@ -363,8 +364,11 @@ func tryNavigate(key string) bool {
 	return true
 }
 
-// showResultDialog 以對話框顯示動作失敗原因（含「查看控制台」入口）。
-func showResultDialog(a *app.App, titleKey string, res app.Result, openConsole func()) {
+// showResultDialog 以對話框顯示動作失敗原因。
+//
+// v2 已無內建控制台；詳細資訊（命令、退出碼、日誌路徑）由 app 的錯誤內容
+// 提供，使用者可在外部命令窗口查看實際輸出。
+func showResultDialog(a *app.App, titleKey string, res app.Result) {
 	if res.OK || res.Err == nil {
 		return
 	}
@@ -383,12 +387,6 @@ func showResultDialog(a *app.App, titleKey string, res app.Result, openConsole f
 	}
 	d := dialog.NewCustom(a.T(titleKey), a.T("action.close"), container.NewVScroll(body), currentWindow())
 	d.Resize(fyne.NewSize(560, 360))
-	if openConsole != nil {
-		body.Add(widget.NewButtonWithIcon(a.T("action.viewConsole"), theme.ListIcon(), func() {
-			d.Hide()
-			openConsole()
-		}))
-	}
 	d.Show()
 }
 
@@ -427,15 +425,28 @@ type overviewPage struct {
 	backendDesc   *widget.Label
 	frontendBadge *Badge
 	frontendDesc  *widget.Label
-	scriptBadge   *Badge
-	scriptDesc    *widget.Label
 	buildBadge    *Badge
 	buildDesc     *widget.Label
-	healthBox     *fyne.Container
-	healthHost    *fyne.Container
-	tasksBox      *fyne.Container
-	recentBox     *fyne.Container
-	actionsBox    *fyne.Container
+
+	// 快捷控制（v2）：前後端開始/停止與一鍵啟停、除錯裝置選擇。
+	quickBackendBadge    *Badge
+	quickFrontendBadge   *Badge
+	quickStepLabel       *widget.Label
+	quickDeviceSel       *widget.Select
+	quickDeviceIDs       []string
+	quickBackendStart    *widget.Button
+	quickBackendStop     *widget.Button
+	quickFrontendStart   *widget.Button
+	quickFrontendStop    *widget.Button
+	quickStartAll        *widget.Button
+	quickStopAll         *widget.Button
+	quickStartAllPending bool
+	quickBusy            bool
+	healthBox            *fyne.Container
+	healthHost           *fyne.Container
+	tasksBox             *fyne.Container
+	recentBox            *fyne.Container
+	actionsBox           *fyne.Container
 
 	lastLang  string
 	seq       taskSequencer
@@ -468,8 +479,6 @@ func (p *overviewPage) build() {
 	p.backendDesc = wrappingLabel("")
 	p.frontendBadge = newBadge(pagePalette)
 	p.frontendDesc = wrappingLabel("")
-	p.scriptBadge = newBadge(pagePalette)
-	p.scriptDesc = wrappingLabel("")
 	p.buildBadge = newBadge(pagePalette)
 	p.buildDesc = wrappingLabel("")
 	p.healthBox = container.NewVBox()
@@ -488,7 +497,7 @@ func (p *overviewPage) build() {
 		theme.ViewRefreshIcon(), func() {
 			res := p.a.RefreshTools()
 			if !res.OK {
-				showResultDialog(p.a, "dialog.title.error", res, navigateToConsole)
+				showResultDialog(p.a, "dialog.title.error", res)
 				return
 			}
 			p.infoBar.Show(SevInfo, p.tr.t("settings.tools.checking"), 0)
@@ -496,22 +505,10 @@ func (p *overviewPage) build() {
 	headerActions := container.NewGridWrap(fyne.NewSize(180, 36), recheckButton)
 
 	projectCard := widget.NewCard("", "", container.NewVBox(
+		// 「重新檢測」只保留頁頭一處（此處原按鈕與頁頭重複，已移除）。
 		container.NewHBox(
 			mutedLabel(p.tr.t("project.current")),
 			p.projectName,
-			widget.NewButtonWithIcon(p.tr.t("project.redetect"), theme.ViewRefreshIcon(), func() {
-				proj := p.a.Project()
-				if proj == nil {
-					p.infoBar.Show(SevWarning, p.tr.t("project.required"), 0)
-					return
-				}
-				res := p.a.OpenProject(proj.Root)
-				if !res.OK {
-					showResultDialog(p.a, "project.detectFailed", res, nil)
-					return
-				}
-				p.infoBar.ShowSuccess(p.tr.t("project.detectSucceeded"), "", nil)
-			}),
 		),
 		infoRow(p.tr.t("project.path"), ""),
 		p.projectPath,
@@ -541,33 +538,13 @@ func (p *overviewPage) build() {
 			widget.NewButton(p.tr.t("frontend.build.buildWeb"), p.startWebBuild),
 		),
 	))
-	scriptCard := widget.NewCard(p.tr.t("nav.scripts"), "", container.NewVBox(
-		statusBadgeRow(p.scriptBadge, p.scriptDesc),
-		newHint(pagePalette, p.tr.t("build.extraArgs")),
-		container.NewHBox(
-			widget.NewButtonWithIcon(p.tr.t("overview.viewScripts"), theme.ListIcon(), func() {
-				tryNavigate("scripts")
-			}),
-		),
-	))
+	cards := container.NewGridWrap(fyne.NewSize(340, 250), backendCard, frontendCard)
 
-	cards := container.NewGridWrap(fyne.NewSize(340, 250), backendCard, frontendCard, scriptCard)
-
-	tasksCard := widget.NewCard(p.tr.t("overview.currentTasks"), "", container.NewVBox(
-		p.tasksBox,
-		container.NewHBox(
-			widget.NewButtonWithIcon(p.tr.t("action.viewAll"), theme.ListIcon(), func() {
-				navigateToConsole()
-			}),
-		),
-	))
+	tasksCard := widget.NewCard(p.tr.t("overview.currentTasks"), "", p.tasksBox)
 
 	p.actionsBox.Objects = []fyne.CanvasObject{
 		widget.NewButtonWithIcon(p.tr.t("build.start"), theme.MediaPlayIcon(), p.startFullBuild),
 		widget.NewButtonWithIcon(p.tr.t("backend.quick.buildAndRestart"), theme.ViewRefreshIcon(), p.startQuickBuildAndRestart),
-		widget.NewButtonWithIcon(p.tr.t("action.viewConsole"), theme.ListIcon(), func() {
-			navigateToConsole()
-		}),
 		widget.NewButtonWithIcon(p.tr.t("nav.settings"), theme.SettingsIcon(), func() {
 			tryNavigate("settings")
 		}),
@@ -591,6 +568,7 @@ func (p *overviewPage) build() {
 		headerActions,
 		p.healthHost,
 		projectCard,
+		p.buildQuickCard(),
 		cards,
 		actionsCard,
 		tasksCard,
@@ -631,8 +609,15 @@ func (p *overviewPage) subscribe() {
 			fyne.Do(func() { p.handleJobEvent(ev.Type, job) })
 		case app.EvPrefs:
 			fyne.Do(p.handlePrefs)
-		case app.EvProject, app.EvTools, app.EvHealth:
+		case app.EvProject, app.EvTools, app.EvService, app.EvJobURL:
 			fyne.Do(p.refresh)
+		case app.EvHealth:
+			problem := ev.Problem
+			fyne.Do(func() {
+				p.handleProblem(problem)
+				p.refresh()
+			})
+
 		}
 	})
 }
@@ -652,7 +637,19 @@ func (p *overviewPage) handleJobEvent(t app.EventType, job app.JobInfo) {
 	if p.seq.active() && p.seq.handleDone(p.a, job) {
 		// 組合任務已處理；繼續刷新下方摘要。
 	}
+	// 外部窗口可能啟動後才失敗（例如 flutter run 立刻退出）：以事件中的
+	// Job.Err 呈現錯誤，不依賴同步 Result 判斷成功。
+	if t == app.EvJobDone && job.State == app.JobFailed {
+		msg := job.Err
+		if strings.TrimSpace(msg) == "" {
+			msg = p.tr.t("notice.taskFailed", "task", job.Title, "reason", p.tr.t("status.failed"))
+		}
+		p.infoBar.ShowError(msg, "", nil)
+	}
 	p.refreshBuildStatus()
+	// 立即依 Services() 重算快捷控制與按鈕禁用狀態：失敗/取消後徽章不可
+	// 停留在「運行中」，不能等到下一次定時刷新。
+	p.refreshQuick(p.a.Snapshot())
 	if t == app.EvJobDone && p.seq.active() && job.ID == p.seq.jobID {
 		// 由 handleDone 處理；理論上不會走到這裡。
 	}
@@ -694,19 +691,8 @@ func (p *overviewPage) refresh() {
 		p.frontendBadge.Set(SevNeutral, p.tr.t("status.unavailable"))
 		p.frontendDesc.SetText(p.tr.t("overview.capabilityMissing", "name", "frontend/pubspec.yaml"))
 	}
-	if proj != nil {
-		p.scriptBadge.Set(SevInfo, p.tr.t("overview.scriptCount", "count", len(proj.Scripts)))
-		if len(proj.Scripts) > 0 {
-			p.scriptDesc.SetText(p.tr.t("overview.recentScript", "name", proj.Scripts[0].Name))
-		} else {
-			p.scriptDesc.SetText(p.tr.t("build.noArtifacts"))
-		}
-	} else {
-		p.scriptBadge.Set(SevNeutral, p.tr.t("status.unavailable"))
-		p.scriptDesc.SetText(p.tr.t("project.required"))
-	}
-
 	p.refreshBuildStatus()
+	p.refreshQuick(snap)
 	p.refreshHealth(snap.Health)
 	p.refreshTasks(snap)
 	p.refreshRecent()
@@ -849,9 +835,7 @@ func (p *overviewPage) refreshTasks(snap app.Snapshot) {
 		badge.Set(jobStateSeverity(job.State), jobStateText(p.a, job.State))
 		rows = append(rows, container.NewBorder(nil, nil,
 			badge.Object(),
-			widget.NewButtonWithIcon("", theme.ListIcon(), func() {
-				navigateToConsole()
-			}),
+			nil,
 			wrappingLabel(p.tr.t("overview.taskDuration",
 				"taskName", job.Title, "duration", shortDuration(duration))),
 		))
@@ -904,7 +888,7 @@ func (p *overviewPage) openProjectDialog() {
 func (p *overviewPage) openProject(root string) {
 	res := p.a.OpenProject(root)
 	if !res.OK {
-		showResultDialog(p.a, "project.detectFailed", res, nil)
+		showResultDialog(p.a, "project.detectFailed", res)
 		return
 	}
 	p.infoBar.ShowSuccess(p.tr.t("project.detectSucceeded"), "", nil)
@@ -971,7 +955,7 @@ func (p *overviewPage) runFullBuild() {
 			p.refresh()
 			return
 		}
-		p.infoBar.ShowError(message, p.tr.t("action.viewConsole"), navigateToConsole)
+		p.infoBar.ShowError(message, "", nil)
 		p.refresh()
 	})
 	p.infoBar.Show(SevInfo, p.tr.t("build.started", "target", p.tr.t("backend.release.tab")), 0)
@@ -990,7 +974,7 @@ func (p *overviewPage) startWebBuild() {
 		Icon:    boolPtrValue(false),
 	})
 	if !res.OK {
-		showResultDialog(p.a, "frontend.build.description", res, navigateToConsole)
+		showResultDialog(p.a, "frontend.build.description", res)
 		return
 	}
 	p.infoBar.Show(SevInfo, p.tr.t("build.started", "target", p.tr.t("platform.web")), 0)
@@ -1020,9 +1004,372 @@ func (p *overviewPage) startQuickBuildAndRestart() {
 		if success {
 			p.infoBar.ShowSuccess(p.tr.t("backend.run.restartSucceeded"), "", nil)
 		} else {
-			p.infoBar.ShowError(message, p.tr.t("action.viewConsole"), navigateToConsole)
+			p.infoBar.ShowError(message, "", nil)
 		}
 		p.refresh()
 	})
 	p.infoBar.Show(SevInfo, p.tr.t("backend.run.restart"), 0)
+}
+
+// buildQuickCard 建立「快捷控制」卡片（v2 核心入口）。
+//
+// 版面：後端列（狀態徽章 + 開始/停止）→ 前端列（狀態徽章 + 裝置下拉 +
+// 開始/停止）→ 外部窗口提示 → 一鍵啟動/一鍵停止 → 步驟文字。
+// 卡片只顯示狀態與提示，實際輸出都在各自彈出的命令窗口。
+func (p *overviewPage) buildQuickCard() fyne.CanvasObject {
+	p.quickBackendBadge = newBadge(pagePalette)
+	p.quickBackendBadge.Set(SevNeutral, p.tr.t("status.stopped"))
+	p.quickFrontendBadge = newBadge(pagePalette)
+	p.quickFrontendBadge.Set(SevNeutral, p.tr.t("status.stopped"))
+	p.quickStepLabel = newHint(pagePalette, "")
+
+	p.quickBackendStart = widget.NewButton(p.tr.t("overview.quick.start"), p.onQuickStartBackend)
+	p.quickBackendStop = widget.NewButton(p.tr.t("overview.quick.stop"), p.onQuickStopBackend)
+	p.quickBackendStop.Importance = widget.DangerImportance
+	p.quickFrontendStart = widget.NewButton(p.tr.t("overview.quick.start"), p.onQuickStartFrontend)
+	p.quickFrontendStop = widget.NewButton(p.tr.t("overview.quick.stop"), p.onQuickStopFrontend)
+	p.quickFrontendStop.Importance = widget.DangerImportance
+	p.quickStartAll = widget.NewButtonWithIcon(p.tr.t("overview.quick.startAll"), theme.MediaPlayIcon(), p.onQuickStartAll)
+	p.quickStartAll.Importance = widget.HighImportance
+	p.quickStopAll = widget.NewButtonWithIcon(p.tr.t("overview.quick.stopAll"), theme.CancelIcon(), p.onQuickStopAll)
+	p.quickStopAll.Importance = widget.DangerImportance
+
+	// 裝置下拉先放平台原生桌面，再非同步補上 flutter devices 的結果。
+	native := p.a.DefaultDebugDevice()
+	p.quickDeviceIDs = []string{native}
+	p.quickDeviceSel = widget.NewSelect([]string{p.quickDeviceLabel(native)}, nil)
+	p.quickDeviceSel.PlaceHolder = p.tr.t("overview.quick.device")
+	p.quickDeviceSel.SetSelectedIndex(0)
+	go p.loadQuickDevices()
+
+	// 按鈕組固定最小寬度：避免被 HBox 壓成極窄導致點擊命中區不足。
+	btn := func(b *widget.Button) fyne.CanvasObject {
+		return newMinSizeBox(b, 72, ControlHeight)
+	}
+	// 裝置下拉固定寬度（200-260dp），不讓它把同一行的按鈕擠出卡片。
+	deviceBox := container.NewGridWrap(fyne.NewSize(220, ControlHeight), p.quickDeviceSel)
+
+	backendRow := container.NewVBox(
+		container.NewHBox(
+			widget.NewLabel(p.tr.t("overview.quick.backend")),
+			p.quickBackendBadge.Object(),
+		),
+		container.NewHBox(btn(p.quickBackendStart), btn(p.quickBackendStop)),
+	)
+	frontendRow := container.NewVBox(
+		container.NewHBox(
+			widget.NewLabel(p.tr.t("overview.quick.frontend")),
+			p.quickFrontendBadge.Object(),
+		),
+		container.NewHBox(deviceBox, btn(p.quickFrontendStart), btn(p.quickFrontendStop)),
+	)
+	// 兩個大按鈕各佔半行（Grid 兩欄），最小高度 40dp，1280/1024 皆不裁切。
+	bigButtons := container.NewGridWithColumns(2,
+		newMinSizeBox(p.quickStartAll, 220, ControlHeightMain),
+		newMinSizeBox(p.quickStopAll, 220, ControlHeightMain),
+	)
+
+	body := container.NewVBox(
+		newSectionTitle(pagePalette, p.tr.t("overview.quick.title")),
+		newHint(pagePalette, p.tr.t("overview.quick.externalHint")),
+		backendRow,
+		frontendRow,
+		widget.NewSeparator(),
+		bigButtons,
+		p.quickStepLabel,
+	)
+	p.refreshQuick(p.a.Snapshot())
+	// 右側留 16dp 給內容區滾動條，避免按鈕貼右緣被遮住。
+	return widget.NewCard("", "", padded(0, Space4, 0, 0, body))
+}
+
+// quickDeviceLabel 回傳裝置 ID 的顯示文字（原生桌面使用本地化名稱）。
+func (p *overviewPage) quickDeviceLabel(id string) string {
+	if id == "" || id == p.a.DefaultDebugDevice() {
+		return p.tr.t("overview.quick.deviceNative")
+	}
+	return id
+}
+
+// loadQuickDevices 在背景列出 Flutter 裝置並回填下拉（失敗時保留原生桌面）。
+func (p *overviewPage) loadQuickDevices() {
+	devices, _, err := p.a.ListFlutterDevices(context.Background())
+	if err != nil {
+		return
+	}
+	native := p.a.DefaultDebugDevice()
+	labels := []string{p.tr.t("overview.quick.deviceNative")}
+	ids := []string{native}
+	for _, d := range devices {
+		if d.ID == "" || d.ID == native {
+			continue
+		}
+		name := d.Name
+		if name == "" {
+			name = d.ID
+		}
+		if d.Platform != "" {
+			name = name + " · " + d.Platform
+		}
+		labels = append(labels, name)
+		ids = append(ids, d.ID)
+	}
+	fyne.Do(func() {
+		if p.quickDeviceSel == nil {
+			return
+		}
+		current := p.selectedQuickDevice()
+		p.quickDeviceIDs = ids
+		p.quickDeviceSel.SetOptions(labels)
+		selected := 0
+		for i, id := range ids {
+			if id == current {
+				selected = i
+				break
+			}
+		}
+		p.quickDeviceSel.SetSelectedIndex(selected)
+	})
+}
+
+// selectedQuickDevice 回傳目前選取的除錯裝置 ID。
+func (p *overviewPage) selectedQuickDevice() string {
+	if p.quickDeviceSel == nil {
+		return p.a.DefaultDebugDevice()
+	}
+	i := p.quickDeviceSel.SelectedIndex()
+	if i < 0 || i >= len(p.quickDeviceIDs) {
+		return p.a.DefaultDebugDevice()
+	}
+	return p.quickDeviceIDs[i]
+}
+
+// setQuickButtonEnabled 設定按鈕可用狀態（nil 安全）。
+func setQuickButtonEnabled(b *widget.Button, enabled bool) {
+	if b == nil {
+		return
+	}
+	if enabled {
+		b.Enable()
+	} else {
+		b.Disable()
+	}
+}
+
+// refreshQuick 依服務狀態更新快捷控制卡片（含按鈕防重入與步驟文字）。
+func (p *overviewPage) refreshQuick(snap app.Snapshot) {
+	if p.quickBackendBadge == nil {
+		return
+	}
+	st := p.a.Services()
+
+	setQuickServiceBadge(p.quickBackendBadge, st.BackendRunning, st.Backend, p)
+	setQuickServiceBadge(p.quickFrontendBadge, st.FrontendRunning, st.Frontend, p)
+
+	// quickBusy 期間（Start/Stop 呼叫尚未返回）全部按鈕禁用，避免重入。
+	busy := snap.BuildBusy || p.quickBusy
+	setQuickButtonEnabled(p.quickBackendStart, !st.BackendRunning && !busy)
+	setQuickButtonEnabled(p.quickBackendStop, st.BackendRunning && !p.quickBusy)
+	setQuickButtonEnabled(p.quickFrontendStart, !st.FrontendRunning && !busy)
+	setQuickButtonEnabled(p.quickFrontendStop, st.FrontendRunning && !p.quickBusy)
+	setQuickButtonEnabled(p.quickStartAll, !busy && !st.BackendRunning && !st.FrontendRunning)
+	setQuickButtonEnabled(p.quickStopAll, !p.quickBusy && (st.BackendRunning || st.FrontendRunning))
+
+	// 步驟文字：一鍵啟動進行中依序顯示 構建 → 後端 → 前端；其餘時間留空
+	// （卡片上方已有固定的外部窗口提示，避免重複文案）。
+	text := ""
+	if p.quickStartAllPending {
+		switch {
+		case snap.BuildBusy:
+			text = p.tr.t("overview.quick.stepBuild")
+		case !st.BackendRunning:
+			text = p.tr.t("overview.quick.stepStartBackend")
+		case !st.FrontendRunning:
+			text = p.tr.t("overview.quick.stepStartFrontend")
+		default:
+			p.quickStartAllPending = false
+			text = ""
+			p.infoBar.ShowSuccess(p.tr.t("notice.taskSucceeded",
+				"task", p.tr.t("overview.quick.startAll")), "", nil)
+		}
+	}
+	if p.quickStepLabel != nil {
+		p.quickStepLabel.SetText(text)
+	}
+}
+
+// setQuickServiceBadge 依服務狀態設定列徽章。
+func setQuickServiceBadge(badge *Badge, running bool, job app.JobInfo, p *overviewPage) {
+	if badge == nil {
+		return
+	}
+	switch {
+	case running:
+		badge.Set(SevInfo, p.tr.t("status.running"))
+	case job.State == app.JobFailed:
+		badge.Set(SevDanger, p.tr.t("status.failed"))
+	case job.State == app.JobDone || job.State == app.JobCanceled:
+		badge.Set(SevNeutral, p.tr.t("status.stopped"))
+	default:
+		badge.Set(SevNeutral, p.tr.t("status.notStarted"))
+	}
+}
+
+// runAppActionAsync 在背景執行可能阻塞的 app 動作。
+//
+// Stop* 最長會等待約 3 秒（終止進程樹 + 寬限），Start* 雖然立即返回但可能
+// 在外部窗口建立後才失敗；兩者都不可在 Fyne 回呼內同步等待。這裡統一在
+// goroutine 執行，完成後以 fyne.Do 回主執行緒處理結果。
+func runAppActionAsync(work func() app.Result, done func(app.Result)) {
+	go func() {
+		res := work()
+		fyne.Do(func() { done(res) })
+	}()
+}
+
+// onQuickStartBackend 啟動後端除錯服務（外部命令窗口）。
+func (p *overviewPage) onQuickStartBackend() {
+	if p.quickBusy {
+		return
+	}
+	p.quickBusy = true
+	p.refresh()
+	runAppActionAsync(p.a.StartBackendDebug, func(res app.Result) {
+		p.quickBusy = false
+		if !res.OK {
+			showResultDialog(p.a, "backend.run.startFailed", res)
+		} else {
+			p.infoBar.Show(SevInfo, p.tr.t("overview.quick.stepStartBackend"), 0)
+		}
+		p.refresh()
+	})
+}
+
+// onQuickStopBackend 停止後端除錯服務。
+//
+// 先以 Services() 判斷是否在執行：未執行時只給輕提示，不呼叫 Stop、也不彈
+// 「找不到進程」錯誤框。
+func (p *overviewPage) onQuickStopBackend() {
+	if p.quickBusy {
+		return
+	}
+	if !p.a.Services().BackendRunning {
+		p.infoBar.Show(SevInfo, p.tr.t("status.stopped"), 0)
+		return
+	}
+	p.quickBusy = true
+	p.refresh()
+	runAppActionAsync(p.a.StopBackendDebug, func(res app.Result) {
+		p.quickBusy = false
+		if !res.OK {
+			showResultDialog(p.a, "backend.run.stopFailed", res)
+		} else {
+			p.infoBar.ShowSuccess(p.tr.t("backend.run.stopSucceeded"), "", nil)
+		}
+		p.refresh()
+	})
+}
+
+// onQuickStartFrontend 依選取裝置啟動前端除錯（外部命令窗口）。
+func (p *overviewPage) onQuickStartFrontend() {
+	if p.quickBusy {
+		return
+	}
+	p.quickBusy = true
+	p.refresh()
+	device := p.selectedQuickDevice()
+	runAppActionAsync(func() app.Result { return p.a.StartFrontendDebug(device, nil) }, func(res app.Result) {
+		p.quickBusy = false
+		if !res.OK {
+			showResultDialog(p.a, "frontend.debug.startFailed", res)
+		} else {
+			p.infoBar.Show(SevInfo, p.tr.t("overview.quick.stepStartFrontend"), 0)
+		}
+		p.refresh()
+	})
+}
+
+// onQuickStopFrontend 停止前端除錯；未執行時只給輕提示。
+func (p *overviewPage) onQuickStopFrontend() {
+	if p.quickBusy {
+		return
+	}
+	if !p.a.Services().FrontendRunning {
+		p.infoBar.Show(SevInfo, p.tr.t("status.stopped"), 0)
+		return
+	}
+	p.quickBusy = true
+	p.refresh()
+	runAppActionAsync(p.a.StopFrontendDebug, func(res app.Result) {
+		p.quickBusy = false
+		if !res.OK {
+			showResultDialog(p.a, "frontend.debug.stopFailed", res)
+		} else {
+			p.infoBar.ShowSuccess(p.tr.t("frontend.debug.stopped"), "", nil)
+		}
+		p.refresh()
+	})
+}
+
+// onQuickStartAll 一鍵啟動：快速構建（外部窗口）→ 後端 → 前端。
+func (p *overviewPage) onQuickStartAll() {
+	if p.quickBusy {
+		return
+	}
+	p.quickBusy = true
+	p.refresh()
+	device := p.selectedQuickDevice()
+	runAppActionAsync(func() app.Result { return p.a.StartAllDebug(device) }, func(res app.Result) {
+		p.quickBusy = false
+		if !res.OK {
+			showResultDialog(p.a, "dialog.title.error", res)
+			p.refresh()
+			return
+		}
+		p.quickStartAllPending = true
+		p.infoBar.Show(SevInfo, p.tr.t("overview.quick.stepBuild"), 0)
+		p.refresh()
+	})
+}
+
+// onQuickStopAll 一鍵停止：先前端、再後端，停止兩者的執行。
+//
+// 只停止後端/前端的執行；已完成的構建輸出窗口保留供使用者查看，本函式
+// 不會去關閉那些已結束的窗口。兩者都未執行時只給輕提示。
+func (p *overviewPage) onQuickStopAll() {
+	if p.quickBusy {
+		return
+	}
+	st := p.a.Services()
+	if !st.BackendRunning && !st.FrontendRunning {
+		p.infoBar.Show(SevInfo, p.tr.t("status.stopped"), 0)
+		return
+	}
+	p.quickBusy = true
+	p.refresh()
+	runAppActionAsync(p.a.StopAllDebug, func(res app.Result) {
+		p.quickBusy = false
+		if !res.OK {
+			showResultDialog(p.a, "dialog.title.error", res)
+		} else {
+			p.quickStartAllPending = false
+			p.infoBar.ShowSuccess(p.tr.t("notice.taskSucceeded",
+				"task", p.tr.t("overview.quick.stopAll")), "", nil)
+		}
+		p.refresh()
+	})
+}
+
+// handleProblem 以資訊條呈現 app 推送的健康/降級警告（例如外部窗口開窗失敗）。
+func (p *overviewPage) handleProblem(problem *app.Problem) {
+	if problem == nil || p.infoBar == nil {
+		return
+	}
+	text := p.a.T(problem.Key, "tool", problem.Detail, "path", problem.Detail,
+		"reason", problem.Detail, "error", problem.Detail, "projectName", problem.Detail)
+	if problem.Sev == app.SevError {
+		p.infoBar.ShowError(text, "", nil)
+		return
+	}
+	p.infoBar.ShowWarning(text, "", nil)
 }

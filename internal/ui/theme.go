@@ -129,23 +129,20 @@ const (
 	Space5 float32 = 20 // 寬窗頁面外距
 	Space6 float32 = 24 // 大區塊分隔
 
-	ControlHeight       float32 = 32 // Button/Entry/Select 最小高度
-	ControlHeightMain   float32 = 36 // 頁面主操作
-	NavItemHeight       float32 = 40 // 一級導覽
-	TabHeight           float32 = 36 // 子標籤與行程標籤
-	ToolbarHeight       float32 = 40 // 控制台工具區
-	TopBarHeight        float32 = 56 // 頂部欄
-	StatusBarHeight     float32 = 28 // 狀態列（本專案補充，設計稿未含）
-	BadgeHeight         float32 = 24 // 狀態徽章
-	IconSmall           float32 = 16 // 狀態徽章、行內狀態
-	IconMedium          float32 = 20 // 按鈕與導覽圖示
-	BorderWidth         float32 = 1
-	NavWidth            float32 = 184 // 左側導覽固定寬
-	ConsoleDockMinH     float32 = 248 // 寬窗控制台預設高度
-	ConsoleDockTitleH   float32 = 36  // 控制台標題列高度
-	PageMargin          float32 = 20  // 頁面內容外距
-	NarrowWindowWidth   float32 = 1100
-	StatusBarHeightHint float32 = 32
+	ControlHeight     float32 = 32 // Button/Entry/Select 最小高度
+	ControlHeightMain float32 = 36 // 頁面主操作
+	NavItemHeight     float32 = 40 // 一級導覽
+	TabHeight         float32 = 36 // 子標籤與行程標籤
+	ToolbarHeight     float32 = 40 // 控制台工具區
+	TopBarHeight      float32 = 56 // 頂部欄
+	StatusBarHeight   float32 = 28 // 狀態列（本專案補充，設計稿未含）
+	BadgeHeight       float32 = 24 // 狀態徽章
+	IconSmall         float32 = 16 // 狀態徽章、行內狀態
+	IconMedium        float32 = 20 // 按鈕與導覽圖示
+	BorderWidth       float32 = 1
+	NavWidth          float32 = 184 // 左側導覽固定寬
+	PageMargin        float32 = 20  // 頁面內容外距
+	NarrowWindowWidth float32 = 1100
 )
 
 // PaletteFor 回傳指定主題變體對應的語意色。

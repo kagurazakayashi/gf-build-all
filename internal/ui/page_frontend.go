@@ -6,7 +6,7 @@ package ui
 //   - 建構目標以目前作業系統可用者為準，不可用的平台仍顯示但停用並說明。
 //   - analyze/l10n/icon 等初值讀 frontend/build.ini（經 options.json 保存值優先）。
 //   - 「建構＋自動部署」在送出前一次確認整個序列（不在流程中途彈窗）。
-//   - 除錯使用行式 stdin（r/R/q 與自訂一行），非完整終端模擬。
+//   - 除錯在外部命令窗口中執行；使用者直接在該窗口按 r / R / q 互動。
 
 import (
 	"context"
@@ -98,8 +98,6 @@ type frontendPage struct {
 	debugBadge   *Badge
 	debugInfo    *widget.Label
 	debugButtons []*widget.Button
-	stdinEntry   *widget.Entry
-	stdinButtons []*widget.Button
 
 	form        frontendForm
 	lastLang    string
@@ -108,6 +106,7 @@ type frontendPage struct {
 	devicesDone bool
 	devicesBusy bool
 	debugJobID  string
+	debugBusy   bool
 }
 
 // NewFrontendPage 建立前端頁（與 ui.PageFactory.New 的用法相容）。
@@ -340,11 +339,11 @@ func (p *frontendPage) buildBuildTab() fyne.CanvasObject {
 		widget.NewButtonWithIcon(p.tr.t("frontend.assets.sync"), theme.DownloadIcon(), p.startSyncAssets),
 		widget.NewButtonWithIcon(p.tr.t("action.resetParameters"), theme.ContentUndoIcon(), p.resetBuildForm),
 		widget.NewButtonWithIcon(p.tr.t("project.openDirectory"), theme.FolderOpenIcon(), p.openFrontendBinDir),
-		widget.NewButtonWithIcon(p.tr.t("action.viewConsole"), theme.ListIcon(), func() { navigateToConsole() }),
 	}
 	actionCard := widget.NewCard("", "", container.NewVBox(
 		container.NewGridWrap(fyne.NewSize(220, 40), p.buildButtons[0], p.buildButtons[1], p.buildButtons[2]),
-		container.NewHBox(p.buildButtons[3], p.buildButtons[4], p.buildButtons[5], p.buildButtons[6], p.buildButtons[7]),
+		container.NewHBox(p.buildButtons[3], p.buildButtons[4], p.buildButtons[5], p.buildButtons[6]),
+		newHint(pagePalette, p.tr.t("overview.quick.buildHint")),
 	))
 	return container.NewVScroll(container.NewVBox(targetCard, optionsCard, actionCard))
 }
@@ -357,7 +356,7 @@ func (p *frontendPage) openFrontendBinDir() {
 		return
 	}
 	if res := p.a.OpenExternal(proj.Frontend.BinDir); !res.OK {
-		showResultDialog(p.a, "error.fileOpen", res, nil)
+		showResultDialog(p.a, "error.fileOpen", res)
 	}
 }
 
@@ -387,11 +386,15 @@ func (p *frontendPage) buildDebugTab() fyne.CanvasObject {
 
 	p.debugBadge = newBadge(pagePalette)
 	p.debugInfo = wrappingLabel(p.tr.t("status.notStarted"))
+	// v2：除錯在外部命令窗口中執行，使用者直接在該窗口按 r / R / q，
+	// 頁面只保留裝置選擇、額外參數與開始/停止。
+	if p.form.debugDevice == "" {
+		p.form.debugDevice = p.a.DefaultDebugDevice()
+	}
 	p.debugButtons = []*widget.Button{
 		widget.NewButtonWithIcon(p.tr.t("frontend.debug.refreshDevices"), theme.ViewRefreshIcon(), p.refreshDevices),
 		widget.NewButtonWithIcon(p.tr.t("frontend.debug.start"), theme.MediaPlayIcon(), p.startDebug),
 		widget.NewButtonWithIcon(p.tr.t("frontend.debug.stop"), theme.MediaStopIcon(), p.stopDebug),
-		widget.NewButtonWithIcon(p.tr.t("action.viewConsole"), theme.ListIcon(), func() { navigateToConsole() }),
 	}
 
 	configCard := widget.NewCard(p.tr.t("frontend.debug.config"), "", container.NewVBox(
@@ -399,29 +402,15 @@ func (p *frontendPage) buildDebugTab() fyne.CanvasObject {
 		p.deviceHint,
 		p.deviceRawRow,
 		labeledField(p.tr.t("build.extraArgs"), p.debugArgs),
-	))
-
-	p.stdinEntry = widget.NewEntry()
-	p.stdinEntry.SetPlaceHolder(p.tr.t("frontend.debug.stdinPlaceholder"))
-	p.stdinEntry.OnSubmitted = func(text string) { p.sendStdin(text) }
-	p.stdinButtons = []*widget.Button{
-		widget.NewButton(p.tr.t("frontend.debug.hotReload"), func() { p.sendStdin("r") }),
-		widget.NewButton(p.tr.t("frontend.debug.hotRestart"), func() { p.sendStdin("R") }),
-		widget.NewButton(p.tr.t("frontend.debug.quit"), func() { p.sendStdin("q") }),
-		widget.NewButton(p.tr.t("frontend.debug.sendInput"), func() { p.sendStdin(p.stdinEntry.Text) }),
-	}
-	interactionCard := widget.NewCard(p.tr.t("frontend.debug.interaction"), "", container.NewVBox(
-		newHint(pagePalette, p.tr.t("frontend.debug.interactionHelp")),
-		container.NewHBox(p.stdinButtons[0], p.stdinButtons[1], p.stdinButtons[2]),
-		container.NewBorder(nil, nil, nil, p.stdinButtons[3], p.stdinEntry),
+		newHint(pagePalette, p.tr.t("frontend.debug.externalHint")),
 	))
 
 	statusCard := widget.NewCard("", "", container.NewVBox(
 		container.NewHBox(p.debugBadge.Object(), p.debugInfo),
 		container.NewGridWrap(fyne.NewSize(200, 40),
-			p.debugButtons[0], p.debugButtons[1], p.debugButtons[2], p.debugButtons[3]),
+			p.debugButtons[0], p.debugButtons[1], p.debugButtons[2]),
 	))
-	return container.NewVScroll(container.NewVBox(configCard, statusCard, interactionCard))
+	return container.NewVScroll(container.NewVBox(configCard, statusCard))
 }
 
 // selectedTargets 回傳使用者勾選且可用的目標。
@@ -612,7 +601,7 @@ func (p *frontendPage) startSyncAssets() {
 	p.showStatus(SevInfo, p.tr.t("frontend.assets.syncStarted"))
 	res := p.a.SyncAssets()
 	if !res.OK {
-		showResultDialog(p.a, "frontend.assets.syncFailed", res, navigateToConsole)
+		showResultDialog(p.a, "frontend.assets.syncFailed", res)
 		return
 	}
 	p.showStatus(SevInfo, p.tr.t("frontend.assets.syncStarted"))
@@ -628,7 +617,7 @@ func (p *frontendPage) startGenerateIcons() {
 	p.showStatus(SevInfo, p.tr.t("frontend.icon.started"))
 	res := p.a.GenerateIcons(build.IconOptions{Root: proj.Root})
 	if !res.OK {
-		showResultDialog(p.a, "frontend.icon.failed", res, navigateToConsole)
+		showResultDialog(p.a, "frontend.icon.failed", res)
 	}
 }
 
@@ -693,7 +682,25 @@ func (p *frontendPage) refreshDevices() {
 }
 
 // applyDevices 更新裝置下拉與提示（必須在 Fyne 主 goroutine）。
+//
+// v2：第一項固定是「目前系統桌面」（平台原生裝置），其餘才是 flutter
+// devices 的結果；預設選原生桌面。
 func (p *frontendPage) applyDevices(err error) {
+	nativeID := p.a.DefaultDebugDevice()
+	native := build.Device{ID: nativeID, Name: p.tr.t("frontend.debug.nativeDevice"), Platform: runtime.GOOS}
+	merged := make([]build.Device, 0, len(p.form.devices)+1)
+	merged = append(merged, native)
+	for _, device := range p.form.devices {
+		if device.ID == nativeID {
+			continue
+		}
+		merged = append(merged, device)
+	}
+	p.form.devices = merged
+	if p.form.debugDevice == "" {
+		p.form.debugDevice = nativeID
+	}
+
 	labels := make([]string, 0, len(p.form.devices))
 	selected := ""
 	for _, device := range p.form.devices {
@@ -730,74 +737,67 @@ func (p *frontendPage) applyDevices(err error) {
 	p.refresh()
 }
 
-// startDebug 啟動 flutter run 除錯。
+// startDebug 啟動 flutter run 除錯（外部命令窗口，非同步）。
+//
+// app 回傳 OK 時窗口可能尚未建立，且開窗失敗會以 Job 事件回報（Job.Err）；
+// 因此狀態以 Services()/事件為準，呼叫期間禁用按鈕防重入。
 func (p *frontendPage) startDebug() {
-	if p.form.debugDevice == "" {
-		p.showStatus(SevWarning, p.tr.t("frontend.debug.deviceRequired"))
+	if p.debugBusy {
 		return
+	}
+	if p.form.debugDevice == "" {
+		p.form.debugDevice = p.a.DefaultDebugDevice()
 	}
 	p.saveForm()
-	res := p.a.RunFlutter(build.FlutterRunOptions{
-		Device:    p.form.debugDevice,
-		Debug:     true,
-		ExtraArgs: splitArgsField(p.form.debugExtraArgs),
-	})
-	if !res.OK {
-		showResultDialog(p.a, "frontend.debug.startFailed", res, navigateToConsole)
-		return
-	}
-	p.debugJobID = res.JobID
-	p.showStatus(SevInfo, p.tr.t("frontend.debug.started"))
+	device := p.form.debugDevice
+	extra := splitArgsField(p.form.debugExtraArgs)
+	p.debugBusy = true
 	p.refresh()
+	go func() {
+		res := p.a.StartFrontendDebug(device, extra)
+		fyne.Do(func() {
+			p.debugBusy = false
+			if !res.OK {
+				showResultDialog(p.a, "frontend.debug.startFailed", res)
+				p.showStatus(SevDanger, p.tr.t("frontend.debug.startFailed"))
+			} else {
+				p.debugJobID = res.JobID
+				p.showStatus(SevInfo, p.tr.t("frontend.debug.started"))
+			}
+			p.refresh()
+		})
+	}()
 }
 
-// stopDebug 停止目前除錯行程。
+// stopDebug 停止目前除錯行程（非同步；Stop 最長等待約 3 秒）。
 func (p *frontendPage) stopDebug() {
-	jobID := p.debugJobID
-	if jobID == "" {
-		if snap := p.a.Snapshot(); snap.FlutterJobID != "" {
-			jobID = snap.FlutterJobID
+	if p.debugBusy {
+		return
+	}
+	if !p.a.Services().FrontendRunning {
+		// 未執行時只給輕提示，不彈錯誤框。
+		if p.infoBar != nil {
+			p.infoBar.Show(SevInfo, p.tr.t("status.stopped"), 0)
 		}
-	}
-	if jobID == "" {
-		p.showStatus(SevWarning, p.tr.t("error.processNotFound"))
+		p.showStatus(SevWarning, p.tr.t("status.stopped"))
 		return
 	}
-	res := p.a.StopJob(jobID)
-	if !res.OK {
-		showResultDialog(p.a, "frontend.debug.stopFailed", res, navigateToConsole)
-		return
-	}
-	p.showStatus(SevInfo, p.tr.t("frontend.debug.stopped"))
-}
-
-// sendStdin 傳送一行輸入到除錯行程（行式 stdin，非完整終端）。
-func (p *frontendPage) sendStdin(text string) {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return
-	}
-	jobID := p.debugJobID
-	if jobID == "" {
-		if snap := p.a.Snapshot(); snap.FlutterJobID != "" {
-			jobID = snap.FlutterJobID
-		}
-	}
-	if jobID == "" {
-		p.showStatus(SevWarning, p.tr.t("frontend.debug.interactionUnavailable"))
-		return
-	}
-	res := p.a.SendStdin(jobID, text+"\n")
-	if !res.OK {
-		if res.Err != nil && res.Err.Code == app.ErrNotSupported {
-			p.showStatus(SevWarning, p.tr.t("frontend.debug.interactionUnavailable"))
-			return
-		}
-		showResultDialog(p.a, "frontend.debug.inputFailed", res, navigateToConsole)
-		return
-	}
-	p.stdinEntry.SetText("")
-	p.showStatus(SevSuccess, p.tr.t("frontend.debug.inputSucceeded"))
+	p.debugBusy = true
+	p.refresh()
+	go func() {
+		res := p.a.StopFrontendDebug()
+		fyne.Do(func() {
+			p.debugBusy = false
+			if !res.OK {
+				showResultDialog(p.a, "frontend.debug.stopFailed", res)
+				p.showStatus(SevDanger, p.tr.t("frontend.debug.stopFailed"))
+			} else {
+				p.debugJobID = ""
+				p.showStatus(SevInfo, p.tr.t("frontend.debug.stopped"))
+			}
+			p.refresh()
+		})
+	}()
 }
 
 // showStatus 更新頁面狀態列。
@@ -835,6 +835,12 @@ func (p *frontendPage) subscribe() {
 			fyne.Do(func() { p.handleJobEvent(ev.Type, job) })
 		case app.EvService, app.EvProject:
 			fyne.Do(p.refresh)
+		case app.EvHealth:
+			problem := ev.Problem
+			fyne.Do(func() {
+				p.handleProblem(problem)
+				p.refresh()
+			})
 		case app.EvPrefs:
 			fyne.Do(p.handlePrefs)
 		}
@@ -901,9 +907,12 @@ func (p *frontendPage) refresh() {
 	for _, btn := range p.buildButtons {
 		setEnabled(btn, hasFrontend && !busy)
 	}
-	debugRunning := snap.FlutterJobID != ""
-	if debugRunning {
-		p.debugJobID = snap.FlutterJobID
+	// 執行狀態以 Services().FrontendRunning 為準（停止後 JobInfo.State 是
+	// canceled，不是字面 stopped）。
+	svc := p.a.Services()
+	debugRunning := svc.FrontendRunning
+	if debugRunning && svc.Frontend.ID != "" {
+		p.debugJobID = svc.Frontend.ID
 	}
 	if p.debugBadge != nil {
 		if debugRunning {
@@ -913,15 +922,9 @@ func (p *frontendPage) refresh() {
 			p.debugBadge.Set(SevNeutral, p.tr.t("status.notStarted"))
 			p.debugInfo.SetText(p.tr.t("frontend.debug.interactionHelp"))
 		}
-		setEnabled(p.debugButtons[1], hasFrontend && !debugRunning)
-		setEnabled(p.debugButtons[2], debugRunning)
-		setEnabled(p.debugButtons[3], true)
-		for _, btn := range p.stdinButtons {
-			setEnabled(btn, debugRunning)
-		}
-		if p.stdinEntry != nil {
-			setEnabled(p.stdinEntry, debugRunning)
-		}
+		setEnabled(p.debugButtons[0], !p.devicesBusy && !p.debugBusy)
+		setEnabled(p.debugButtons[1], hasFrontend && !debugRunning && !snap.BuildBusy && !p.debugBusy)
+		setEnabled(p.debugButtons[2], debugRunning && !p.debugBusy)
 	}
 	if p.deployCheck != nil {
 		webSelected := false
@@ -1023,3 +1026,17 @@ func timeSince(start time.Time) time.Duration {
 
 // timeZero 是零值時間常數（避免到處 import time 的零值比較）。
 var timeZero = time.Time{}
+
+// handleProblem 以資訊條呈現 app 推送的健康/降級警告（例如外部窗口開窗失敗）。
+func (p *frontendPage) handleProblem(problem *app.Problem) {
+	if problem == nil || p.infoBar == nil {
+		return
+	}
+	text := p.a.T(problem.Key, "tool", problem.Detail, "path", problem.Detail,
+		"reason", problem.Detail, "error", problem.Detail, "projectName", problem.Detail)
+	if problem.Sev == app.SevError {
+		p.infoBar.ShowError(text, "", nil)
+		return
+	}
+	p.infoBar.ShowWarning(text, "", nil)
+}

@@ -14,12 +14,12 @@ import (
 
 // shell 是主視窗版面的組裝與頁面切換邏輯。
 //
-// 版面（docs/ui-design.md §4.1）：
+// v2 版面（無內建控制台，輸出改由外部命令窗口顯示）：
 //
 //	┌──────────────────────────────────────────────┐
 //	│ 頂部欄 56dp                                   │
 //	├────────┬─────────────────────────────────────┤
-//	│ 導覽   │ 資訊條 / 頁面內容 / 底部控制台 dock   │
+//	│ 導覽   │ 資訊條 / 頁面內容                     │
 //	│ 184dp  │                                     │
 //	├────────┴─────────────────────────────────────┤
 //	│ 狀態列 28dp                                   │
@@ -32,7 +32,6 @@ type shell struct {
 	infoBar *InfoBar
 	nav     *navigation
 	status  *statusBar
-	dock    *consoleDock
 	stack   *fyne.Container
 
 	pages   []*pageSlot
@@ -41,11 +40,6 @@ type shell struct {
 
 	// lastProject 記錄上次套用的專案名稱，用於偵測需要強制重排的時機。
 	lastProject string
-
-	// consolePageHost 是「控制台」一級頁面的內容容器；底部 dock 與此頁
-	// 共用同一個控制台檢視，依目前頁面移動，不在兩處同時顯示。
-	consolePageHost *fyne.Container
-	console         ConsoleView
 }
 
 // pageSlot 是一個一級頁面的執行期狀態（內容延遲建立）。
@@ -113,9 +107,6 @@ func callPageOnHide(obj fyne.CanvasObject) {
 	}
 }
 
-// isConsolePage 回報此頁是否為控制台頁。
-func (p *pageSlot) isConsolePage() bool { return p.factory.Key == "console" }
-
 // newShell 組裝整個主視窗內容。
 func newShell(u *UI) *shell {
 	s := &shell{u: u, current: -1}
@@ -123,21 +114,10 @@ func newShell(u *UI) *shell {
 	s.status = newStatusBar(u)
 	s.top = newTopBar(u)
 	s.top.onNavigate = func(key string) { s.selectByKey(key) }
-	s.dock = newConsoleDock(u)
 	s.stack = container.NewStack()
 
 	for _, factory := range u.pages {
 		s.pages = append(s.pages, &pageSlot{factory: factory})
-	}
-	// shell 提供「控制台」一級頁；main.go 未註冊時自動補上，註冊時以
-	// main.go 的頁面為準（避免同一頁面兩個實作）。
-	if !s.hasPage("console") {
-		s.consolePageHost = container.NewStack()
-		s.pages = append(s.pages, &pageSlot{
-			factory: PageFactory{Key: "console", TitleKey: "nav.console"},
-		})
-	} else {
-		s.consolePageHost = container.NewStack()
 	}
 
 	// 導覽文字必須在建立控件時就有值：Fyne 的 Label 若先建立空字串、之後才
@@ -154,7 +134,7 @@ func newShell(u *UI) *shell {
 		}
 	}
 
-	contentArea := container.NewBorder(s.infoBar.Object(), s.dock.Object(), nil, nil, s.stack)
+	contentArea := container.NewBorder(s.infoBar.Object(), nil, nil, nil, s.stack)
 	s.root = container.NewBorder(
 		s.top.Object(),
 		s.status.Object(),
@@ -169,16 +149,6 @@ func newShell(u *UI) *shell {
 	return s
 }
 
-// hasPage 回報是否已註冊指定 Key 的頁面。
-func (s *shell) hasPage(key string) bool {
-	for _, p := range s.pages {
-		if p.factory.Key == key {
-			return true
-		}
-	}
-	return false
-}
-
 // pageIndex 回傳指定 Key 的頁面索引；找不到回傳 -1。
 func (s *shell) pageIndex(key string) int {
 	for i, p := range s.pages {
@@ -187,6 +157,14 @@ func (s *shell) pageIndex(key string) int {
 		}
 	}
 	return -1
+}
+
+// currentPageOwner 回傳目前頁面的生命週期物件（可能為 nil）。
+func (s *shell) currentPageOwner() fyne.CanvasObject {
+	if s == nil || s.current < 0 || s.current >= len(s.pages) {
+		return nil
+	}
+	return s.pages[s.current].owner
 }
 
 // selectByKey 切換到指定 Key 的頁面（供 main.go 與資訊條使用）。
@@ -199,7 +177,7 @@ func (s *shell) selectByKey(key string) {
 	}
 }
 
-// selectIndex 切換頁面：延遲建立內容、更新導覽選中樣式與控制台歸屬。
+// selectIndex 切換頁面：延遲建立內容並更新導覽選中樣式。
 func (s *shell) selectIndex(i int) {
 	if i < 0 || i >= len(s.pages) {
 		return
@@ -222,19 +200,11 @@ func (s *shell) selectIndex(i int) {
 		slot.created = true
 	}
 
-	// 控制台檢視在「控制台」頁顯示於頁面內，其餘頁面顯示於底部 dock。
-	if slot.isConsolePage() {
-		s.consoleIntoPage()
-	} else {
-		s.consoleIntoDock()
-	}
-
 	s.stack.Objects = []fyne.CanvasObject{slot.render}
 	s.stack.Refresh()
 	s.nav.setSelected(i)
 	callPageOnShow(slot.owner)
 	callPageRefresh(slot.owner)
-	s.updateDockVisibility()
 }
 
 // rebuildPagesForTheme 使所有已建立頁面失效，並重建目前頁面。
@@ -248,14 +218,8 @@ func (s *shell) rebuildPagesForTheme() {
 		return
 	}
 	current := s.current
-	if !s.pages[current].isConsolePage() {
-		callPageOnHide(s.pages[current].owner)
-	}
+	callPageOnHide(s.pages[current].owner)
 	for _, slot := range s.pages {
-		if slot.isConsolePage() {
-			// 控制台頁的內容是 shell 的共用容器，不需要重建。
-			continue
-		}
 		slot.render = nil
 		slot.owner = nil
 		slot.created = false
@@ -272,10 +236,6 @@ func (s *shell) fallbackPage() fyne.CanvasObject {
 
 // createPage 建立頁面內容，回傳 (可渲染物件, 生命週期物件)。
 func (s *shell) createPage(slot *pageSlot) (render, owner fyne.CanvasObject) {
-	if slot.isConsolePage() && s.consolePageHost != nil {
-		// shell 自建的控制台頁：內容為共用控制台檢視的容器。
-		return s.consolePageHost, nil
-	}
 	if slot.factory.New == nil {
 		return s.fallbackPage(), nil
 	}
@@ -296,91 +256,23 @@ func (s *shell) createPage(slot *pageSlot) (render, owner fyne.CanvasObject) {
 	return render, owner
 }
 
-// attachConsole 注入控制台檢視並放到目前歸屬位置。
-func (s *shell) attachConsole(v ConsoleView) {
-	s.console = v
-	obj := v.CanvasObject()
-	if obj == nil {
-		return
-	}
-	v.SetLang(s.u.lang)
-	if s.current >= 0 && s.pages[s.current].isConsolePage() {
-		s.consolePageHost.Objects = []fyne.CanvasObject{obj}
-		s.consolePageHost.Refresh()
-		s.dock.setView(nil)
-		return
-	}
-	s.dock.setView(obj)
-}
-
-// consoleIntoPage 把控制台檢視移到控制台頁。
-func (s *shell) consoleIntoPage() {
-	if s.console == nil || s.consolePageHost == nil {
-		return
-	}
-	obj := s.console.CanvasObject()
-	if obj == nil {
-		return
-	}
-	s.dock.setView(nil)
-	s.consolePageHost.Objects = []fyne.CanvasObject{obj}
-	s.consolePageHost.Refresh()
-}
-
-// consoleIntoDock 把控制台檢視移回底部 dock。
-func (s *shell) consoleIntoDock() {
-	if s.console == nil || s.consolePageHost == nil {
-		return
-	}
-	obj := s.console.CanvasObject()
-	if obj == nil {
-		return
-	}
-	if len(s.consolePageHost.Objects) > 0 {
-		s.consolePageHost.Objects = nil
-		s.consolePageHost.Refresh()
-	}
-	s.dock.setView(obj)
-}
-
-// updateDockVisibility 依視窗寬度與目前頁面決定 dock 是否顯示。
-func (s *shell) updateDockVisibility() {
-	show := !s.narrow
-	if s.current >= 0 && s.pages[s.current].isConsolePage() {
-		show = false
-	}
-	if s.dock.SetVisible(show); !show {
-		// 窄窗或控制台頁：維護控制台檢視的歸屬，避免物件掛在隱藏容器內。
-		if s.current >= 0 && s.pages[s.current].isConsolePage() {
-			s.consoleIntoPage()
-		}
-	}
-}
-
 // applyResponsive 依視窗寬度套用寬窗／窄窗方案（< 1100dp 為窄窗）。
 func (s *shell) applyResponsive() {
 	width := s.u.window.Canvas().Size().Width
 	narrow := width < NarrowWindowWidth
-	height := s.u.window.Canvas().Size().Height
 	if narrow == s.narrow && s.top.compact == narrow {
-		// 高度降級：< 760dp 時縮小頁面內距由各頁自行處理，這裡只調整
-		// 控制台預設高度。
-		if !narrow {
-			s.dock.setDefaultHeight(height)
-		}
 		return
 	}
 	s.narrow = narrow
 	s.top.setCompact(narrow)
 	s.nav.setCompact(narrow)
-	s.updateDockVisibility()
+	s.relayout()
 }
 
 // applySnapshot 依 app 快照更新外殼可見狀態。
 func (s *shell) applySnapshot(snap app.Snapshot) {
 	s.top.applySnapshot(snap)
 	s.status.applySnapshot(snap)
-	s.dock.applySnapshot(snap)
 	if s.current >= 0 {
 		slot := s.pages[s.current]
 		if slot.created {
@@ -425,7 +317,6 @@ func (s *shell) applyLang() {
 	s.nav.applyLang(titles)
 	s.top.applyLang()
 	s.status.applyLang()
-	s.dock.applyLang()
 	s.infoBar.RefreshColors()
 	s.relayout()
 }
@@ -435,20 +326,7 @@ func (s *shell) refreshColors() {
 	s.nav.refreshColors()
 	s.top.refreshColors()
 	s.status.refreshColors()
-	s.dock.refreshColors()
 	s.infoBar.RefreshColors()
-}
-
-// toggleConsole 展開／折疊底部控制台；窄窗時改為開啟控制台頁（快捷鍵用）。
-func (s *shell) toggleConsole() {
-	if s.narrow {
-		s.selectByKey("console")
-		return
-	}
-	if s.current >= 0 && s.pages[s.current].isConsolePage() {
-		return
-	}
-	s.dock.toggle()
 }
 
 // navigation 是左側一級導覽（自訂清單以支援固定寬度與選中樣式）。
@@ -484,12 +362,8 @@ func navIcon(key string) fyne.Resource {
 		return theme.ComputerIcon()
 	case "frontend":
 		return theme.MediaPlayIcon()
-	case "scripts":
-		return theme.DocumentIcon()
 	case "maintenance":
 		return theme.DownloadIcon()
-	case "console":
-		return theme.ListIcon()
 	case "settings":
 		return theme.SettingsIcon()
 	case "about":
@@ -634,125 +508,4 @@ func (t *tapBox) Tapped(*fyne.PointEvent) {
 	if t.onTap != nil {
 		t.onTap()
 	}
-}
-
-// consoleDock 是底部可折疊控制台 dock。
-type consoleDock struct {
-	object    fyne.CanvasObject
-	title     *widget.Label
-	badge     *Badge
-	collapse  *widget.Button
-	bodyHost  *fyne.Container
-	body      *minSizeBox
-	u         *UI
-	collapsed bool
-	view      fyne.CanvasObject
-	visible   bool
-}
-
-// newConsoleDock 建立底部 dock（預設展開）。
-func newConsoleDock(u *UI) *consoleDock {
-	d := &consoleDock{u: u, visible: true}
-	d.title = widget.NewLabel("")
-	d.title.TextStyle = fyne.TextStyle{Bold: true}
-	d.badge = newBadge(u.palette)
-	d.badge.Set(SevNeutral, u.tr("status.ready"))
-	d.bodyHost = container.NewStack(newHint(nil, u.tr("console.selectProcess")))
-	d.body = newMinSizeBox(d.bodyHost, 0, ConsoleDockMinH-ConsoleDockTitleH)
-	d.collapse = widget.NewButtonWithIcon("", theme.MenuIcon(), d.toggle)
-	d.collapse.Importance = widget.LowImportance
-
-	bar := container.NewBorder(nil, nil,
-		padded(Space1, 0, Space1, Space3, d.title),
-		container.NewHBox(container.NewCenter(d.badge), d.collapse),
-		container.NewHBox(),
-	)
-	d.object = container.NewBorder(
-		newMinSizeBox(bar, 0, ConsoleDockTitleH),
-		nil, nil, nil,
-		d.body,
-	)
-	return d
-}
-
-// Object 回傳 dock 控件。
-func (d *consoleDock) Object() fyne.CanvasObject { return d.object }
-
-// setView 設定 dock 內顯示的控制台檢視（nil 表示移除）。
-func (d *consoleDock) setView(obj fyne.CanvasObject) {
-	d.view = obj
-	if obj == nil {
-		d.bodyHost.Objects = []fyne.CanvasObject{newHint(nil, d.u.tr("console.selectProcess"))}
-	} else {
-		d.bodyHost.Objects = []fyne.CanvasObject{obj}
-	}
-	d.bodyHost.Refresh()
-}
-
-// SetVisible 切換 dock 顯示；回傳是否為顯示狀態。
-func (d *consoleDock) SetVisible(visible bool) bool {
-	d.visible = visible
-	if visible {
-		d.object.Show()
-	} else {
-		d.object.Hide()
-	}
-	return visible
-}
-
-// toggle 切換 dock 展開／折疊。
-func (d *consoleDock) toggle() {
-	d.collapsed = !d.collapsed
-	if d.collapsed {
-		d.body.Hide()
-		d.collapse.SetIcon(theme.MenuExpandIcon())
-	} else {
-		d.body.Show()
-		d.collapse.SetIcon(theme.MenuIcon())
-	}
-	d.object.Refresh()
-}
-
-// setDefaultHeight 依視窗高度調整 dock 預設高度（高度 < 760dp 時降為 200dp）。
-func (d *consoleDock) setDefaultHeight(windowHeight float32) {
-	minBody := ConsoleDockMinH - ConsoleDockTitleH
-	if windowHeight < 760 {
-		minBody = 200 - ConsoleDockTitleH
-	}
-	if minBody < 80 {
-		minBody = 80
-	}
-	d.body.min.Height = minBody
-	d.body.Refresh()
-}
-
-// applySnapshot 更新 dock 標題與任務計數。
-func (d *consoleDock) applySnapshot(snap app.Snapshot) {
-	running := 0
-	for _, j := range snap.Jobs {
-		if j.Running() {
-			running++
-		}
-	}
-	switch {
-	case running > 0:
-		d.badge.Set(SevInfo, d.u.tr("status.runningCount", "count", running))
-	case snap.BuildBusy:
-		d.badge.Set(SevInfo, d.u.tr("status.preparing"))
-	default:
-		d.badge.Set(SevNeutral, d.u.tr("status.ready"))
-	}
-}
-
-// applyLang 重建 dock 文案。
-func (d *consoleDock) applyLang() {
-	d.title.SetText(d.u.tr("nav.console"))
-	d.applySnapshot(d.u.snapshot())
-}
-
-// refreshColors 主題切換後重繪。
-func (d *consoleDock) refreshColors() {
-	d.badge.RefreshColors()
-	d.title.Refresh()
-	d.object.Refresh()
 }

@@ -68,13 +68,12 @@ func newTopBarForTest(t *testing.T, host AppHost) (*UI, *topBar) {
 		t.Fatalf("載入 i18n 失敗：%v", err)
 	}
 	u := &UI{
-		host:           host,
-		bundle:         bundle,
-		fyneApp:        a,
-		lang:           i18n.ZhHans,
-		themeMode:      config.ThemeSystem,
-		version:        "test",
-		consoleVariant: ThemeVariantSystem,
+		host:      host,
+		bundle:    bundle,
+		fyneApp:   a,
+		lang:      i18n.ZhHans,
+		themeMode: config.ThemeSystem,
+		version:   "test",
 	}
 	u.theme = NewTheme(config.ThemeSystem)
 	a.Settings().SetTheme(u.theme)

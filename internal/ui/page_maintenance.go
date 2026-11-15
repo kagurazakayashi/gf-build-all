@@ -3,8 +3,6 @@ package ui
 import (
 	"fmt"
 	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 
@@ -18,7 +16,6 @@ import (
 
 	"github.com/kagurazakayashi/gf-build-all/internal/app"
 	"github.com/kagurazakayashi/gf-build-all/internal/build"
-	"github.com/kagurazakayashi/gf-build-all/internal/project"
 	"github.com/kagurazakayashi/gf-build-all/internal/runner"
 )
 
@@ -34,7 +31,7 @@ import (
 //
 // 契約缺口（已回報 Lead）：app 目前沒有公開的 `git submodule status` 查詢方法，
 // 本頁以可選介面 submoduleStatusProvider 探測；未實作時顯示「功能不可用」並提示
-// 到控制台看更新日誌。建議 app 補：
+// 到外部命令窗口看更新日誌。建議 app 補：
 //
 //	func (a *App) SubmoduleStatus(root string) (string, error)
 
@@ -75,7 +72,6 @@ type maintenancePage struct {
 	webInit     *widget.Check
 	pubGet      *widget.Check
 	updateBtn   *widget.Button
-	viewConsole *widget.Button
 	slots       []*stepSlot
 	statusLabel *widget.Label
 	statusBox   *fyne.Container
@@ -129,7 +125,6 @@ func (p *maintenancePage) build() {
 
 	p.updateBtn = widget.NewButtonWithIcon(p.tr.t("maintenance.update"), theme.DownloadIcon(), p.onUpdateTapped)
 	p.updateBtn.Importance = widget.HighImportance
-	p.viewConsole = widget.NewButtonWithIcon(p.tr.t("action.viewConsole"), theme.ListIcon(), navigateToConsole)
 
 	options := widget.NewCard(p.tr.t("maintenance.submodules"), "", container.NewVBox(
 		wrappingLabel(p.tr.t("maintenance.remote.help")),
@@ -138,7 +133,8 @@ func (p *maintenancePage) build() {
 		p.webInit,
 		p.pubGet,
 		widget.NewSeparator(),
-		container.NewHBox(p.updateBtn, p.viewConsole),
+		newHint(pagePalette, p.tr.t("maintenance.externalHint")),
+		container.NewHBox(p.updateBtn),
 	))
 
 	// 五個固定步驟列：左側「序號 + 名稱」，右側狀態。
@@ -587,13 +583,6 @@ var pageNavigator func(key string)
 // SetPageNavigator 由 shell 注入頁面切換函式（例如 shell.selectByKey）。
 func SetPageNavigator(fn func(key string)) { pageNavigator = fn }
 
-// navigateToConsole 切換到控制台頁；未注入導覽時退回開啟日誌目錄提示。
-func navigateToConsole() {
-	if pageNavigator != nil {
-		pageNavigator("console")
-	}
-}
-
 // currentWindow 取得目前主視窗（頁面不持有視窗參照時使用）。
 func currentWindow() fyne.Window {
 	app := fyne.CurrentApp()
@@ -609,56 +598,6 @@ func currentWindow() fyne.Window {
 		return nil
 	}
 	return wins[0]
-}
-
-// scriptKindLabel 把腳本類型轉成在地化名稱（page_scripts.go 使用）。
-func scriptKindLabel(tr pageTr, kind string) string {
-	switch kind {
-	case project.ScriptKindBat:
-		return tr.t("scripts.type.bat")
-	case project.ScriptKindSh:
-		return tr.t("scripts.type.sh")
-	case project.ScriptKindPS1:
-		return tr.t("scripts.type.ps1")
-	default:
-		return kind
-	}
-}
-
-// platformScriptRunnable 是未注入 app 判定能力時的保守預設：
-// bat 僅 Windows；sh 僅非 Windows（Windows 預設無 bash）；ps1 僅 Windows。
-func platformScriptRunnable(kind string) (ok bool, reasonKey string) {
-	switch kind {
-	case project.ScriptKindBat:
-		if runtime.GOOS == "windows" {
-			return true, ""
-		}
-		return false, "scripts.notRunnable"
-	case project.ScriptKindSh:
-		if runtime.GOOS == "windows" {
-			return false, "scripts.interpreterMissing"
-		}
-		return true, ""
-	case project.ScriptKindPS1:
-		if runtime.GOOS == "windows" {
-			return true, ""
-		}
-		return false, "scripts.interpreterMissing"
-	default:
-		return false, "scripts.unsupportedType"
-	}
-}
-
-// scriptRelativePath 取得腳本相對專案根的路徑，用於列表顯示。
-func scriptRelativePath(root, path string) string {
-	if root == "" {
-		return path
-	}
-	rel, err := filepath.Rel(root, path)
-	if err != nil {
-		return path
-	}
-	return filepath.ToSlash(rel)
 }
 
 // scriptExists 檢查腳本檔案是否存在（執行前的基本防護）。

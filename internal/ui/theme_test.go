@@ -337,3 +337,19 @@ func TestInfoBarUsesAppliedVariant(t *testing.T) {
 	}
 	ib.Hide()
 }
+
+// TestBadgeCJKMinSize 驗證 CJK 徽章文字不會被壓成多行（最小寬度依文字度量）。
+func TestBadgeCJKMinSize(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	b := newBadge(func() Palette { return lightPalette })
+	b.Set(SevNeutral, "未开始")
+	size := b.MinSize()
+	measured := fyne.MeasureText("未开始", 12, fyne.TextStyle{Bold: true})
+	if size.Width < measured.Width+2*Space2 {
+		t.Errorf("徽章最小寬度 = %.1f，小於文字寬度+內距 %.1f", size.Width, measured.Width+2*Space2)
+	}
+	if size.Height != BadgeHeight {
+		t.Errorf("徽章最小高度 = %.1f, want %.1f", size.Height, BadgeHeight)
+	}
+}

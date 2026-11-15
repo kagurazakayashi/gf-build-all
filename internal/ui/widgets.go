@@ -185,6 +185,25 @@ func newBadge(palette func() Palette) *Badge {
 	return b
 }
 
+// MinSize 依目前文字重新計算徽章最小尺寸。
+//
+// canvas.Text 的度量會隨 SetText 改變，而 SimpleRenderer 的最小尺寸在某些
+// 版面配置時機可能仍是舊值，導致 CJK 徽章被壓窄成多行；這裡直接以目前
+// 文字的度量加左右內距作為下限，並固定高度為 BadgeHeight。
+func (b *Badge) MinSize() fyne.Size {
+	size := b.BaseWidget.MinSize()
+	if b.text == nil {
+		return size
+	}
+	measured := fyne.MeasureText(b.text.Text, b.text.TextSize, fyne.TextStyle{Bold: true})
+	need := fyne.NewSize(measured.Width+2*Space2, BadgeHeight)
+	if size.Width < need.Width {
+		size.Width = need.Width
+	}
+	size.Height = BadgeHeight
+	return size
+}
+
 // Object 回傳可放進版面的控件（Badge 本身即為 CanvasObject，回傳自身）。
 func (b *Badge) Object() fyne.CanvasObject { return b }
 

@@ -95,6 +95,7 @@ type backendPage struct {
 	runBadge     *Badge
 	runInfo      *widget.Label
 	runButtons   []*widget.Button
+	runBusy      bool
 	wizardCard   *widget.Card
 	wizardURL    *widget.Label
 
@@ -272,11 +273,11 @@ func (p *backendPage) buildQuickTab() fyne.CanvasObject {
 		widget.NewButtonWithIcon(p.tr.t("backend.quick.buildAndRestart"), theme.ViewRefreshIcon(), p.startQuickBuildAndRestart),
 		widget.NewButtonWithIcon(p.tr.t("backend.quick.buildWebAndRestart"), theme.UploadIcon(), p.startQuickBuildWebAndRestart),
 		widget.NewButtonWithIcon(p.tr.t("action.resetParameters"), theme.ContentUndoIcon(), p.resetQuickForm),
-		widget.NewButtonWithIcon(p.tr.t("action.viewConsole"), theme.ListIcon(), func() { navigateToConsole() }),
 	}
 	execCard := widget.NewCard(p.tr.t("build.parameters"), "", container.NewVBox(
 		container.NewGridWrap(fyne.NewSize(260, 40), p.quickButtons[0], p.quickButtons[1], p.quickButtons[2]),
-		container.NewHBox(p.quickButtons[3], p.quickButtons[4]),
+		container.NewHBox(p.quickButtons[3]),
+		newHint(pagePalette, p.tr.t("overview.quick.buildHint")),
 	))
 
 	return container.NewVScroll(container.NewVBox(configCard, execCard))
@@ -363,11 +364,11 @@ func (p *backendPage) buildReleaseTab() fyne.CanvasObject {
 	p.releaseButtons = []*widget.Button{
 		widget.NewButtonWithIcon(p.tr.t("backend.release.start"), theme.MediaPlayIcon(), p.startReleaseBuild),
 		widget.NewButtonWithIcon(p.tr.t("action.resetParameters"), theme.ContentUndoIcon(), p.resetReleaseForm),
-		widget.NewButtonWithIcon(p.tr.t("action.viewConsole"), theme.ListIcon(), func() { navigateToConsole() }),
 	}
 	actionCard := widget.NewCard("", "", container.NewVBox(
 		container.NewHBox(p.releaseCount, layout.NewSpacer()),
-		container.NewHBox(p.releaseButtons[0], p.releaseButtons[1], p.releaseButtons[2]),
+		container.NewHBox(p.releaseButtons[0], p.releaseButtons[1]),
+		newHint(pagePalette, p.tr.t("overview.quick.buildHint")),
 		newHint(pagePalette, p.tr.t("backend.release.description")),
 	))
 
@@ -412,7 +413,6 @@ func (p *backendPage) buildRunTab() fyne.CanvasObject {
 		widget.NewButtonWithIcon(p.tr.t("backend.run.start"), theme.MediaPlayIcon(), p.startBackend),
 		widget.NewButtonWithIcon(p.tr.t("backend.run.stop"), theme.MediaStopIcon(), p.confirmStopBackend),
 		widget.NewButtonWithIcon(p.tr.t("backend.run.restart"), theme.ViewRefreshIcon(), p.restartBackend),
-		widget.NewButtonWithIcon(p.tr.t("action.viewConsole"), theme.ListIcon(), func() { navigateToConsole() }),
 		widget.NewButtonWithIcon(p.tr.t("project.openDirectory"), theme.FolderOpenIcon(), func() {
 			dir := p.a.BackendBuildDir()
 			if dir == "" {
@@ -440,8 +440,9 @@ func (p *backendPage) buildRunTab() fyne.CanvasObject {
 
 	statusCard := widget.NewCard("", "", container.NewVBox(
 		container.NewHBox(p.runBadge.Object(), p.runInfo),
+		newHint(pagePalette, p.tr.t("backend.run.externalHint")),
 		container.NewGridWrap(fyne.NewSize(200, 40),
-			p.runButtons[0], p.runButtons[1], p.runButtons[2], p.runButtons[3], p.runButtons[4], p.runButtons[5]),
+			p.runButtons[0], p.runButtons[1], p.runButtons[2], p.runButtons[3], p.runButtons[4]),
 		p.wizardCard,
 	))
 	return container.NewVScroll(container.NewVBox(configCard, statusCard))
@@ -650,7 +651,7 @@ func (p *backendPage) startQuickBuild() {
 	p.saveForm()
 	res := p.a.QuickBuild(p.quickBuildOptions())
 	if !res.OK {
-		showResultDialog(p.a, "backend.quick.description", res, navigateToConsole)
+		showResultDialog(p.a, "backend.quick.description", res)
 		return
 	}
 	p.showStatus(SevInfo, p.tr.t("build.started", "target", currentHostTarget()))
@@ -745,7 +746,7 @@ func (p *backendPage) startReleaseBuild() {
 			p.saveForm()
 			res := p.a.ReleaseBuild(p.releaseBuildOptions())
 			if !res.OK {
-				showResultDialog(p.a, "backend.release.failed", res, navigateToConsole)
+				showResultDialog(p.a, "backend.release.failed", res)
 				return
 			}
 			p.showStatus(SevInfo, p.tr.t("backend.release.started"))
@@ -802,28 +803,53 @@ func (p *backendPage) resetReleaseForm() {
 	p.showStatus(SevInfo, p.tr.t("status.ready"))
 }
 
-// startBackend 啟動後端服務。
+// startBackend 啟動後端服務（外部命令窗口）。
+//
+// app 的 Start/Run 雖立即回傳，但窗口建立與後續失敗可能稍後才發生；因此
+// 在 goroutine 呼叫、以 Services()/事件更新狀態，並在呼叫期間禁用按鈕。
 func (p *backendPage) startBackend() {
+	if p.runBusy {
+		return
+	}
 	p.saveForm()
-	res := p.a.RunBackend(app.RunBackendOptions{
+	opts := app.RunBackendOptions{
 		ExePath: strings.TrimSpace(p.form.runExe),
 		Dir:     strings.TrimSpace(p.form.runDir),
 		Args:    splitArgsField(p.form.runArgs),
 		Env:     p.envList(),
-	})
-	if !res.OK {
-		if res.Err != nil && res.Err.Code == app.ErrBusy {
-			p.showStatus(SevWarning, p.tr.t("backend.run.alreadyRunning"))
-			return
-		}
-		showResultDialog(p.a, "backend.run.startFailed", res, navigateToConsole)
-		return
 	}
-	p.showStatus(SevInfo, p.tr.t("backend.run.startSucceeded"))
+	p.runBusy = true
+	p.refresh()
+	go func() {
+		res := p.a.RunBackend(opts)
+		fyne.Do(func() {
+			p.runBusy = false
+			if !res.OK {
+				if res.Err != nil && res.Err.Code == app.ErrBusy {
+					p.showStatus(SevWarning, p.tr.t("backend.run.alreadyRunning"))
+				} else {
+					showResultDialog(p.a, "backend.run.startFailed", res)
+					p.showStatus(SevDanger, p.tr.t("backend.run.startFailed"))
+				}
+			} else {
+				p.showStatus(SevInfo, p.tr.t("backend.run.startSucceeded"))
+			}
+			p.refresh()
+		})
+	}()
 }
 
 // confirmStopBackend 確認後停止後端。
+//
+// 未執行時只給輕提示，不彈確認框也不呼叫 Stop（避免「找不到進程」錯誤）。
 func (p *backendPage) confirmStopBackend() {
+	if !p.a.Services().BackendRunning {
+		if p.infoBar != nil {
+			p.infoBar.ShowWarning(p.tr.t("backend.run.notRunning"), "", nil)
+		}
+		p.refresh()
+		return
+	}
 	d := dialog.NewConfirm(
 		p.tr.t("backend.run.stopConfirm.title"),
 		p.tr.t("backend.run.stopConfirm.message"),
@@ -831,12 +857,21 @@ func (p *backendPage) confirmStopBackend() {
 			if !ok {
 				return
 			}
-			res := p.a.StopBackend()
-			if !res.OK {
-				showResultDialog(p.a, "backend.run.stopFailed", res, navigateToConsole)
-				return
-			}
-			p.showStatus(SevInfo, p.tr.t("backend.run.stopSucceeded"))
+			// Stop 會等待進程樹終止（最長約 3 秒），不可阻塞 Fyne 主執行緒。
+			p.runBusy = true
+			p.refresh()
+			go func() {
+				res := p.a.StopBackend()
+				fyne.Do(func() {
+					p.runBusy = false
+					if !res.OK {
+						showResultDialog(p.a, "backend.run.stopFailed", res)
+					} else {
+						p.showStatus(SevInfo, p.tr.t("backend.run.stopSucceeded"))
+					}
+					p.refresh()
+				})
+			}()
 		},
 		currentWindow(),
 	)
@@ -845,29 +880,35 @@ func (p *backendPage) confirmStopBackend() {
 	d.Show()
 }
 
-// restartBackend 停止後重新啟動後端。
+// restartBackend 停止後重新啟動後端（外部命令窗口，非同步）。
 func (p *backendPage) restartBackend() {
-	if p.seq.active() {
+	if p.runBusy {
 		return
 	}
-	steps := []seqStep{
-		{run: func() app.Result {
-			_ = p.a.StopBackend()
-			return p.a.RunBackend(app.RunBackendOptions{
-				ExePath: strings.TrimSpace(p.form.runExe),
-				Dir:     strings.TrimSpace(p.form.runDir),
-				Args:    splitArgsField(p.form.runArgs),
-				Env:     p.envList(),
-			})
-		}, noWait: true},
+	p.saveForm()
+	opts := app.RunBackendOptions{
+		ExePath: strings.TrimSpace(p.form.runExe),
+		Dir:     strings.TrimSpace(p.form.runDir),
+		Args:    splitArgsField(p.form.runArgs),
+		Env:     p.envList(),
 	}
-	p.seq.start(p.a, steps, func(success bool, message string) {
-		if success {
-			p.showStatus(SevSuccess, p.tr.t("backend.run.restartSucceeded"))
-			return
-		}
-		p.showStatus(SevDanger, message)
-	})
+	p.runBusy = true
+	p.refresh()
+	go func() {
+		// 舊實例未執行時 StopBackend 的回報可忽略。
+		_ = p.a.StopBackend()
+		res := p.a.RunBackend(opts)
+		fyne.Do(func() {
+			p.runBusy = false
+			if !res.OK {
+				showResultDialog(p.a, "backend.run.restartFailed", res)
+				p.showStatus(SevDanger, p.tr.t("backend.run.restartFailed"))
+			} else {
+				p.showStatus(SevSuccess, p.tr.t("backend.run.restartSucceeded"))
+			}
+			p.refresh()
+		})
+	}()
 }
 
 // openDirectory 以系統檔案總管開啟目錄。
@@ -877,7 +918,7 @@ func (p *backendPage) openDirectory(dir string) {
 		return
 	}
 	if res := p.a.OpenExternal(dir); !res.OK {
-		showResultDialog(p.a, "error.fileOpen", res, nil)
+		showResultDialog(p.a, "error.fileOpen", res)
 	}
 }
 
@@ -916,6 +957,12 @@ func (p *backendPage) subscribe() {
 			fyne.Do(func() { p.handleJobEvent(ev.Type, job) })
 		case app.EvService:
 			fyne.Do(p.refresh)
+		case app.EvHealth:
+			problem := ev.Problem
+			fyne.Do(func() {
+				p.handleProblem(problem)
+				p.refresh()
+			})
 		case app.EvPrefs:
 			fyne.Do(p.handlePrefs)
 		case app.EvProject, app.EvTools:
@@ -988,17 +1035,12 @@ func (p *backendPage) refresh() {
 		}
 	}
 
-	// 執行狀態。
-	running := false
-	pid := 0
-	startedAt := timeZero
-	for _, info := range snap.Services {
-		if info.ID == snap.BackendJobID {
-			running = true
-			pid = info.PID
-			startedAt = info.StartedAt
-		}
-	}
+	// 執行狀態：以 Services() 的執行旗標為準（停止後 JobInfo.State 是
+	// canceled，不是字面 stopped），PID/時間取自 Service JobInfo。
+	svc := p.a.Services()
+	running := svc.BackendRunning
+	pid := svc.Backend.PID
+	startedAt := svc.Backend.StartedAt
 	if p.runBadge != nil {
 		if running {
 			p.runBadge.Set(SevSuccess, p.tr.t("backend.run.running"))
@@ -1013,20 +1055,15 @@ func (p *backendPage) refresh() {
 			p.runInfo.SetText(p.tr.t("backend.run.notRunning"))
 		}
 		hasExe := p.a.Project() != nil && p.a.Project().Backend != nil
-		setEnabled(p.runButtons[0], hasExe && !running)
-		setEnabled(p.runButtons[1], running)
-		setEnabled(p.runButtons[2], hasExe)
-		setEnabled(p.runButtons[3], true)
+		setEnabled(p.runButtons[0], hasExe && !running && !p.runBusy)
+		setEnabled(p.runButtons[1], running && !p.runBusy)
+		setEnabled(p.runButtons[2], hasExe && !p.runBusy)
+		setEnabled(p.runButtons[3], !p.runBusy)
 		setEnabled(p.runButtons[4], hasExe)
 	}
 	// 配置向導（偵測到本機 URL 時顯示）。
 	if p.wizardCard != nil {
-		url := ""
-		for _, job := range snap.Jobs {
-			if job.ID == snap.BackendJobID && job.URL != "" {
-				url = job.URL
-			}
-		}
+		url := svc.Backend.URL
 		if url != "" {
 			p.wizardURL.SetText(p.tr.t("backend.run.configWizard.url", "url", url))
 			p.wizardCard.Show()
@@ -1034,4 +1071,18 @@ func (p *backendPage) refresh() {
 			p.wizardCard.Hide()
 		}
 	}
+}
+
+// handleProblem 以資訊條呈現 app 推送的健康/降級警告（例如外部窗口開窗失敗）。
+func (p *backendPage) handleProblem(problem *app.Problem) {
+	if problem == nil || p.infoBar == nil {
+		return
+	}
+	text := p.a.T(problem.Key, "tool", problem.Detail, "path", problem.Detail,
+		"reason", problem.Detail, "error", problem.Detail, "projectName", problem.Detail)
+	if problem.Sev == app.SevError {
+		p.infoBar.ShowError(text, "", nil)
+		return
+	}
+	p.infoBar.ShowWarning(text, "", nil)
 }

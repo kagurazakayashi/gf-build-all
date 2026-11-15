@@ -83,11 +83,9 @@ type settingsPage struct {
 	recentLimitEntry *widget.Entry
 	logLinesEntry    *widget.Entry
 	logDirLabel      *widget.Label
-	tabLimitEntry    *widget.Entry
+
 	successKeepEntry *widget.Entry
 	keepFailedCheck  *widget.Check
-	softWrapCheck    *widget.Check
-	autoScrollCheck  *widget.Check
 
 	// 工具鏈。
 	toolsBox      *fyne.Container
@@ -230,7 +228,7 @@ func (p *settingsPage) buildContent() fyne.CanvasObject {
 		p.buildHealthSection(),
 		p.buildGeneralCard(),
 		p.buildProjectCard(),
-		p.buildConsoleCard(),
+		p.buildLogCard(),
 		p.buildToolsCard(),
 		p.buildAdvancedCard(),
 		p.buildStorageCard(),
@@ -437,22 +435,12 @@ func (p *settingsPage) refreshProjectSection() {
 	p.projectBox.Refresh()
 }
 
-// buildConsoleCard 建立「控制台与日志」區塊。
-func (p *settingsPage) buildConsoleCard() fyne.CanvasObject {
-	p.logLinesEntry = p.newIntEntry(p.limitsLogLines, settingsLogLinesMin, settingsLogLinesMax, func(value int) {
-		if value == p.limitsLogLines {
-			return
-		}
-		p.limitsLogLines = value
-		p.applyLimits()
-	})
-	p.tabLimitEntry = p.newIntEntry(p.prefs.TabLimit, settingsTabLimitMin, settingsTabLimitMax, func(value int) {
-		if value == p.prefs.TabLimit {
-			return
-		}
-		p.prefs.TabLimit = value
-		p.savePrefs()
-	})
+// buildLogCard 建立「日誌」區塊。
+//
+// v2 已無內建控制台，因此移除每任務日誌行上限、行程標籤上限、軟換行與
+// 自動滾動等控制台專屬設定；只保留日誌檔保留策略與日誌目錄（供外部命令
+// 窗口的落盤檔與維護頁摘要使用）。
+func (p *settingsPage) buildLogCard() fyne.CanvasObject {
 	p.successKeepEntry = p.newIntEntry(p.prefs.SuccessLogKeep, settingsSuccessKeepMin, settingsSuccessKeepMax, func(value int) {
 		if value == p.prefs.SuccessLogKeep {
 			return
@@ -468,21 +456,7 @@ func (p *settingsPage) buildConsoleCard() fyne.CanvasObject {
 		p.applyLimits()
 	})
 	p.keepFailedCheck.SetChecked(p.limitsKeepFailed)
-	p.softWrapCheck = widget.NewCheck(p.tr("settings.defaultSoftWrap"), func(checked bool) {
-		p.prefs.DefaultSoftWrap = checked
-		p.savePrefs()
-	})
-	p.softWrapCheck.SetChecked(p.prefs.DefaultSoftWrap)
-	p.autoScrollCheck = widget.NewCheck(p.tr("settings.defaultAutoScroll"), func(checked bool) {
-		p.prefs.DefaultAutoScroll = checked
-		p.savePrefs()
-	})
-	p.autoScrollCheck.SetChecked(p.prefs.DefaultAutoScroll)
 
-	logLinesRow := container.NewBorder(nil, nil,
-		widget.NewLabel(p.tr("settings.logLimit")), widget.NewLabel(p.tr("settings.logLimit.unit")), p.logLinesEntry)
-	tabLimitRow := container.NewBorder(nil, nil,
-		widget.NewLabel(p.tr("settings.tabLimit")), nil, p.tabLimitEntry)
 	successKeepRow := container.NewBorder(nil, nil,
 		widget.NewLabel(p.tr("settings.logRetention")), widget.NewLabel(p.tr("settings.logRetention.unit")), p.successKeepEntry)
 
@@ -495,23 +469,14 @@ func (p *settingsPage) buildConsoleCard() fyne.CanvasObject {
 		widget.NewLabel(p.tr("settings.logDirectory")), openLogDir, p.logDirLabel)
 
 	body := container.NewVBox(
-		logLinesRow,
-		newHint(pagePalette, p.tr("settings.logLimit.help")),
-		newHint(pagePalette, p.tr("settings.logLimit.nextRun")),
-		widget.NewSeparator(),
-		tabLimitRow,
-		newHint(pagePalette, p.tr("settings.tabLimit.help")),
-		widget.NewSeparator(),
 		successKeepRow,
 		newHint(pagePalette, p.tr("settings.logRetention.help")),
 		p.keepFailedCheck,
 		widget.NewSeparator(),
-		p.softWrapCheck,
-		p.autoScrollCheck,
-		widget.NewSeparator(),
 		logDirRow,
 	)
-	return widget.NewCard(p.tr("settings.console"), "", body)
+	// 重用既有的「控制台與日誌」分組鍵；v2 只剩日誌設定。
+	return widget.NewCard("", "", body)
 }
 
 // applyLimits 把日誌上限與保留失敗日誌寫回 config。
