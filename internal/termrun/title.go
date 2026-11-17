@@ -1,6 +1,7 @@
 package termrun
 
 import (
+	"regexp"
 	"strings"
 )
 
@@ -47,13 +48,20 @@ func sanitizeWindowTitle(title string) string {
 	return strings.TrimSpace(b.String())
 }
 
+// ansiCSIRegexp 匹配 ANSI CSI 序列（顏色、游標移動等），例如 "\x1b[31m"、"\x1b[2J"。
+//
+// 只匹配 ESC "[" 開頭的 CSI；OSC（ESC "]"）等其它序列不在此剝離，交由後續
+// 控制字元清理把 ESC/BEL 變成空白（其可讀文字仍保留）。
+var ansiCSIRegexp = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+
 // sanitizeScriptText 清理要寫入包裝腳本 echo/標題行的文字。
 //
-// 與 sanitizeWindowTitle 使用相同規則（控制字元→空白、合併空白、trim、長度上限），
-// 但語意獨立：Windows 的 echo 行、Unix 的 echo/OSC 行都必須先經過這裡，避免
-// ESC/BEL 等控制字元被寫進腳本、進而在終端注入控制序列（Linux 側審計發現的缺口）。
+// 比 sanitizeWindowTitle 多一步：先剝離 ANSI CSI 轉義序列（如 `\x1b[31m`），
+// 避免「顏色碼」被當成普通文字寫進腳本（既有測試要求 `步驟\x07一\x1b[31m`
+// 清理後恰好為 `步驟 一`）；之後再走控制字元→空白、合併空白、trim、長度上限。
+// 只用於腳本輸出（echo/title/OSC）；視窗標題函式本身維持原行為。
 func sanitizeScriptText(text string) string {
-	return sanitizeWindowTitle(text)
+	return sanitizeWindowTitle(ansiCSIRegexp.ReplaceAllString(text, ""))
 }
 
 // windowTitleFor 產生完整的視窗標題：`GF Build All - <job title>`。

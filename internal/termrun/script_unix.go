@@ -29,7 +29,7 @@ func buildUnixScript(spec Spec, markerPath string) (string, error) {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString("# 由 GF Build All termrun 產生；請勿手動編輯\n")
-	windowTitle, titleErr := quotePOSIX(windowTitleFor(spec.Title))
+	windowTitle, titleErr := quotePOSIX(windowTitleFor(sanitizeScriptText(spec.Title)))
 	if titleErr != nil {
 		return "", titleErr
 	}

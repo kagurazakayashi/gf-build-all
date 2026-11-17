@@ -235,3 +235,23 @@ func TestEscapeWindowsTitle(t *testing.T) {
 		t.Fatalf("escapeWindowsTitle = %q，期望 %q", got, want)
 	}
 }
+
+// TestSanitizeScriptTextStripsANSI 驗證腳本輸出用的清理會先剝離 ANSI CSI
+// （顏色/游標序列），再清理控制字元；OSC 內的可讀文字保留。
+func TestSanitizeScriptTextStripsANSI(t *testing.T) {
+	cases := map[string]string{
+		"步驟\x07一\x1b[31m":        "步驟 一", // Unix 腳本測試的關鍵期望
+		"構建\x1b[1;32m 成功\x1b[0m": "構建 成功",
+		"a\x1b[2Jb":              "ab",             // CSI 直接移除，不留下 [2J
+		"OSC\x1b]0;evil\x07文字":   "OSC ]0;evil 文字", // OSC 不剝離，只把 ESC/BEL 變空白
+	}
+	for input, want := range cases {
+		got := sanitizeScriptText(input)
+		if got != want {
+			t.Fatalf("sanitizeScriptText(%q) = %q，期望 %q", input, got, want)
+		}
+		if strings.ContainsAny(got, "\x1b\x07") || strings.Contains(got, "[31m") || strings.Contains(got, "[1;32m") {
+			t.Fatalf("sanitizeScriptText(%q) 仍含 ANSI/控制字元：%q", input, got)
+		}
+	}
+}

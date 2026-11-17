@@ -39,7 +39,7 @@ func buildWindowsScript(spec Spec, markerPath string) (string, error) {
 	b.WriteString("@echo off\r\n")
 	b.WriteString("chcp 65001>nul\r\n")
 	b.WriteString("setlocal enableextensions\r\n")
-	b.WriteString("title " + escapeWindowsTitle(windowTitleFor(spec.Title)) + "\r\n")
+	b.WriteString("title " + escapeWindowsTitle(windowTitleFor(sanitizeScriptText(spec.Title))) + "\r\n")
 	b.WriteString("set \"gf_code=0\"\r\n")
 	b.WriteString("set \"gf_step=0\"\r\n")
 	b.WriteString("echo [gf] ===== " + title + " =====\r\n")
