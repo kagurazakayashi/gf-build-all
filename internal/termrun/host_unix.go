@@ -4,6 +4,7 @@ package termrun
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -70,7 +71,12 @@ func newHostCmd(scriptPath string) (*exec.Cmd, error) {
 			tried = append(tried, candidate.name)
 			continue
 		}
-		return exec.Command(path, candidate.args(scriptPath)...), nil
+		cmd := exec.Command(path, candidate.args(scriptPath)...)
+		// 從無 LANG 的 SSH 會話啟動時，終端模擬器會繼承 POSIX/C locale，
+		// 視窗標題與輸出的中文變成 U+FFFD；若呼叫方未指定可用 locale，
+		// 為子進程補 LC_ALL=C.UTF-8（不覆蓋既有的非空 locale 設定）。
+		cmd.Env = ensureUTF8Locale(os.Environ())
+		return cmd, nil
 	}
 	return nil, fmt.Errorf("%w（已嘗試：%s）", ErrNoTerminal, strings.Join(tried, ", "))
 }
