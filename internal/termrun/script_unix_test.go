@@ -54,48 +54,6 @@ func TestBuildUnixScript(t *testing.T) {
 	}
 }
 
-// TestTerminalCandidates 驗證終端模擬器候選順序與各模擬器 argv。
-func TestTerminalCandidates(t *testing.T) {
-	wantOrder := []string{"x-terminal-emulator", "xfce4-terminal", "gnome-terminal", "konsole", "xterm"}
-	if len(terminalCandidates) != len(wantOrder) {
-		t.Fatalf("候選數量 = %d，期望 %d", len(terminalCandidates), len(wantOrder))
-	}
-	for i, name := range wantOrder {
-		if terminalCandidates[i].name != name {
-			t.Fatalf("候選 %d = %q，期望 %q", i, terminalCandidates[i].name, name)
-		}
-	}
-	cases := map[string][]string{
-		"xterm":               {"-hold", "-e", "sh", "/tmp/a b/x.sh"},
-		"konsole":             {"--hold", "-e", "sh", "/tmp/a b/x.sh"},
-		"gnome-terminal":      {"--wait", "--", "sh", "/tmp/a b/x.sh"},
-		"x-terminal-emulator": {"-e", "sh", "/tmp/a b/x.sh"},
-	}
-	for _, candidate := range terminalCandidates {
-		want, ok := cases[candidate.name]
-		if !ok {
-			continue
-		}
-		got := candidate.args("/tmp/a b/x.sh")
-		if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-			t.Fatalf("%s argv = %v，期望 %v", candidate.name, got, want)
-		}
-	}
-	// xfce4-terminal 的 --command 是單一字串，需含 sh 與引用後的腳本路徑。
-	for _, candidate := range terminalCandidates {
-		if candidate.name != "xfce4-terminal" {
-			continue
-		}
-		got := candidate.args("/tmp/a b/x.sh")
-		if len(got) != 3 || got[0] != "--hold" || got[1] != "--command" {
-			t.Fatalf("xfce4-terminal argv = %v", got)
-		}
-		if got[2] != "sh '/tmp/a b/x.sh'" {
-			t.Fatalf("xfce4-terminal --command = %q", got[2])
-		}
-	}
-}
-
 // TestBuildUnixScriptWindowTitle 驗證 Unix 腳本以 OSC 設定終端標題。
 func TestBuildUnixScriptWindowTitle(t *testing.T) {
 	spec := Spec{

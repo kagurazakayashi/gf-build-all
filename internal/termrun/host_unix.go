@@ -19,49 +19,6 @@ func buildScriptContent(spec Spec, markerPath string) (content, fileName string,
 	return content, unixScriptFileName(spec.ID), nil
 }
 
-// terminalLauncher 描述一種終端模擬器的啟動方式。
-type terminalLauncher struct {
-	// name 是可執行檔名（以 PATH 探測）。
-	name string
-	// args 回傳「開啟腳本後保留視窗」所需的參數。
-	args func(scriptPath string) []string
-}
-
-// terminalCandidates 是依序探測的終端模擬器清單（Linux/X11 常見發行版）。
-//
-// 各模擬器保持視窗的方式不同：xfce4-terminal/konsole/xterm 用 --hold/-hold；
-// gnome-terminal 用 --wait（腳本自身的 read 會保留視窗）；
-// x-terminal-emulator 是 Debian alternatives，直接把 sh 與腳本當參數傳給底層。
-var terminalCandidates = []terminalLauncher{
-	{
-		name: "x-terminal-emulator",
-		args: func(scriptPath string) []string { return []string{"-e", "sh", scriptPath} },
-	},
-	{
-		name: "xfce4-terminal",
-		args: func(scriptPath string) []string {
-			// xfce4-terminal 的 --command 只接受單一字串，因此把 sh 與引用後的腳本路徑串起來。
-			quoted, err := quotePOSIX(scriptPath)
-			if err != nil {
-				quoted = scriptPath
-			}
-			return []string{"--hold", "--command", "sh " + quoted}
-		},
-	},
-	{
-		name: "gnome-terminal",
-		args: func(scriptPath string) []string { return []string{"--wait", "--", "sh", scriptPath} },
-	},
-	{
-		name: "konsole",
-		args: func(scriptPath string) []string { return []string{"--hold", "-e", "sh", scriptPath} },
-	},
-	{
-		name: "xterm",
-		args: func(scriptPath string) []string { return []string{"-hold", "-e", "sh", scriptPath} },
-	},
-}
-
 // newHostCmd 探測可用的終端模擬器並建立啟動命令；找不到時回傳 ErrNoTerminal。
 func newHostCmd(scriptPath string) (*exec.Cmd, error) {
 	tried := make([]string, 0, len(terminalCandidates))
