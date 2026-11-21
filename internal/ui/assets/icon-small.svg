@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>GF Build All — 开箱装填 v3 小尺寸光学变体</title>
+  <rect x="32" y="32" width="448" height="448" rx="96" fill="#4FB6E6"/>
+  <path id="open-box" fill="#FFFFFF" d="M96 160L192 256V352H320V256L416 160L448 192L384 288H400V384Q400 416 368 416H144Q112 416 112 384V288H128L64 192Z"/>
+  <rect id="box-interior" x="192" y="288" width="128" height="64" fill="#FFA9BC"/>
+  <rect id="build-product" x="168" y="48" width="176" height="176" rx="24" fill="#FFB7C5"/>
+</svg>

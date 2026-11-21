@@ -6,9 +6,6 @@ GF Build All（`gf-build-all`）は、Go + Flutter リポジトリのビルド�
 
 典型的な使い方：`GFBuildAll.exe` を `P:\mt2\backend`（Go バックエンド + Flutter Web フロントエンド）のようなリポジトリにコピーし、プロジェクトを開き、ダッシュボードの［フロントエンド + バックエンドを一括起動］を押します（バックエンドのクイックビルド → バックエンド起動 → フロントエンド起動）。Flutter のコマンドウィンドウで `r`/`R`/`q` を直接入力し、終了時は［フロントエンド + バックエンドを一括停止］を押します。旧 `bat`/`sh` ヘルパースクリプトはプログラムのネイティブ実装で置き換えられるため、残す必要はありません。UI は簡体字中国語・繁体字中国語・英語・日本語に対応し、実行中に切り替えられます。
 
-![GF Build All — overview](docs/images/overview.png)
-![GF Build All — backend page](docs/images/backend.png)
-
 ## 機能
 
 - **プロジェクト自動検出** — ワンクリックで対象リポジトリ（`go.mod`、`build.ini`、`go-build-all/`、`frontend/`、`frontend/build.ini`、`flutter-build-all/`）を認識し、最近のプロジェクト一覧を保持します。欠けている部分は失敗ではなく明確なメッセージで示します。実行ファイルがリポジトリ内（ルートまたはサブディレクトリ）にある場合、起動時にそのプロジェクトを自動的に開きます。
@@ -39,7 +36,7 @@ GF Build All（`gf-build-all`）は、Go + Flutter リポジトリのビルド�
 ### Linux
 
 - Linux x64 と X11 デスクトップセッション（Xfce で検証済み）。
-- Go 1.26 以降、`gcc`、`pkg-config`、および [docs/build.md](docs/build.md) に記載の GL / X11 開発パッケージ。中国語表示には Noto CJK などの CJK フォントを推奨します。
+- Go 1.26 以降、`gcc`、`pkg-config`、および後述の Linux ビルド手順に記載の GL / X11 開発パッケージ。中国語表示には Noto CJK などの CJK フォントを推奨します。
 - ターゲットマシン上でネイティブにビルドしてください。cgo のため、Windows から GUI をクロスコンパイルすることはできません。
 
 ### 対象リポジトリ（任意）
@@ -58,6 +55,26 @@ GF Build All（`gf-build-all`）は、Go + Flutter リポジトリのビルド�
 ```
 
 本 GUI はこれらのツールを同梱せず、リポジトリも変更しません。既にあるものを呼び出し、無視対象の出力ディレクトリ（`bin/`、`build/`、`frontend/bin/`、`internal/server/web_dist/`）にだけ書き込みます。
+
+## リポジトリ構成
+
+| パス | 役割 |
+| --- | --- |
+| `main.go` | エントリポイント：コマンドラインオプション、ログ初期化、組み立て、終了処理 |
+| `internal/app/` | Fyne に依存しないアプリケーションファサード：ライフサイクル、操作、ジョブ管理、イベントバス、設定値、ヘルスチェック、セルフテスト |
+| `internal/config/` | ポータブル設定 `config.json`（ウィンドウ、言語、テーマ、上限、最近のプロジェクト） |
+| `internal/project/` | 対象リポジトリの読み取り専用検出（`go.mod`、`build.ini`、フロントエンド、スクリプト） |
+| `internal/env/` | Go、Dart、Flutter、Git のツールチェーン検出 |
+| `internal/ini/` | `build.ini` の解析（読み取り専用で、書き戻しは行いません） |
+| `internal/runner/` | プロセス実行、出力の取得とデコード、ログの保存（v1 ジョブエンジン） |
+| `internal/termrun/` | 各ジョブを独立したコマンドウィンドウで実行します（v2） |
+| `internal/build/` | ビルドとメンテナンスの計画：コマンド組み立て、成果物の命名、パスの検証（純粋なロジック） |
+| `internal/deploy/` | 実行中の実行ファイルを対象リポジトリへコピーします |
+| `internal/i18n/` | 4 言語のメッセージセットと埋め込みロケールファイル |
+| `internal/ui/` | Fyne のシェル：ウィンドウ、テーマ、ページ、ウィジェット、アイコン |
+| `tools/i18n-extract/` | メッセージキーの抽出と整合性チェック（バイナリには含まれません） |
+
+Fyne をインポートするのは `internal/ui/` と `main.go` だけで、他の `internal/` パッケージは GUI なしでテストできます。
 
 ## ソースからのビルド
 
@@ -120,6 +137,27 @@ go test ./...
 go run ./tools/i18n-extract -lint    # 4 言語のメッセージ整合性
 ./bin/gf-build-all --selftest        # ウィンドウなしの JSON 自己診断レポート
 ```
+
+## トラブルシューティング
+
+ビルド時のよくある問題：
+
+| 症状 | 原因 | 対処 |
+| --- | --- | --- |
+| `build constraints exclude all Go files` や cgo 関連のエラー | `CGO_ENABLED=0`、または `PATH` に gcc がない | `CGO_ENABLED=1` を設定し、`mingw64\bin` を `PATH` に追加するか `CC` を設定します |
+| `gcc: not found`、`cc1.exe` のエラー | MSYS2 未導入、またはパスの誤り | MSYS2 mingw-w64 を導入し、`gcc.exe --version` が通ることを確認します |
+| `go mod tidy` がタイムアウトする | ネットワーク | `GOPROXY=https://goproxy.cn,direct` を設定します |
+| Linux の起動時に `libGL.so` / `libX11.so` が見つからない | 実行時ライブラリの不足 | 上記のパッケージを導入します |
+| Linux でウィンドウは開くが中国語が四角になる | CJK フォントがない | `noto-fonts-cjk` / `fonts-noto-cjk` を導入するか、`FYNE_FONT` でフォントファイルを指定します |
+| exe をダブルクリックしてもウィンドウが出ない | 開発版を使っている、またはビルドに失敗 | リリース用のオプションでビルドします。開発版はコンソールが残るため、ターミナルから起動してエラーを確認してください |
+| `--selftest` の終了コードが 1 | 初期化の失敗 | stderr の JSON にある `error` フィールドを確認してください |
+
+Linux の実行環境について：利用可能な X11 ディスプレイが必要です（デスクトップセッションにログインしていないビルド機では起動に失敗します）。ソフトウェアレンダリングでは最初のフレームが遅くなりますが正常な動作です。メモリの少ないマシンでは `go build -p 2` を使い、GUI のスモークテストは直列で実行してください。
+
+次の 2 件は対象リポジトリ側の問題で、本プログラムの不具合ではありません：
+
+- **Flutter の Windows ビルドで `LNK1104: cannot open file ...\jvm.lib` が出る。** `frontend/build/windows/CMakeCache.txt` に存在しない JDK のパスが残っています。このビルドキャッシュのディレクトリを削除し、`JAVA_HOME` を `include/jni.h` と `lib/jvm.lib` を実際に含む JDK に向けてから再ビルドしてください。
+- **Linux の一括起動が `failed` になり、一括停止が効かない。** `xfce4-terminal` は D-Bus で単一インスタンスを再利用します。プログラムは `--disable-server` を付けてジョブごとにウィンドウを分けます。それでも再現する場合は `xfce4-terminal --version` と独自の `terminalrc` を確認してください。
 
 ## 使い方
 
@@ -235,7 +273,7 @@ Web のみ、選択したプラットフォームのみ、または現在のホ�
 - **コマンドウィンドウは OS が提供します。** Windows は `cmd.exe` を使用します。Linux は固定の検出リスト（`x-terminal-emulator`、`xfce4-terminal`、`gnome-terminal`、`konsole`、`xterm`）からターミナルエミュレーターを見つける必要があります。どれも利用できない場合、操作はバックグラウンド実行にフォールバックし、出力はログファイルへ書き込まれ、UI にはウィンドウではなく警告が表示されます。
 - **コマンドウィンドウは開いたまま残ります。** ジョブ終了後、出力を失わないようにウィンドウはキー入力を待ちます（Windows は `pause`、Linux はターミナルの hold）。ジョブが完了を報告する前にウィンドウを閉じると、ジョブは失敗として記録されます（完了マーカーが届かないため）。
 - **アプリ内ターミナルはありません。** 対話はネイティブのコマンドウィンドウ内で行います（`flutter run` ではそのウィンドウで `r`/`R`/`q` を入力）。アプリはターミナルをエミュレートせず、ウィンドウ出力を内蔵コンソールへ取り込まず、PTY の機能（生のキー入力、サイズ変更など）も提供しません。
-- **旧ヘルパースクリプトは不要です。** プログラムが `build_all`、`build_web`、`sync_assets`、`submodule_update`、`run` のフローをネイティブ実装し、スクリプトページも提供しません。受け入れ後、対象リポジトリの `bat`/`sh` スクリプトは削除できます（一覧は `docs/requirements.md`）。任意のスクリプト実行機能は提供しません。
+- **旧ヘルパースクリプトは不要です。** プログラムが `build_all`、`build_web`、`sync_assets`、`submodule_update`、`run` のフローをネイティブ実装し、スクリプトページも提供しません。受け入れ後、対象リポジトリの `bat`/`sh` スクリプトは削除できます（一覧は[旧ヘルパースクリプト](#旧ヘルパースクリプト)）。任意のスクリプト実行機能は提供しません。
 - **追跡ファイルは変更しません。** `build.ini`、`build.ini` の上書きファイル、`.gitignore`、`.gitmodules`、ソースコードには書き込みません。ビルドパラメータは GUI 自身の `options.json` に保存されます。
 - **インストール時に追跡済みファイルを拒否しません。** インストール操作は `git check-ignore` による確認と警告のみを行い、Git で追跡されているファイルでも拒否しません。`.gitignore` を変更することもありません（推奨行は手動で追加してください）。
 - **Git の書き込み操作は行いません。** GUI は `git add`、`git commit`、`git push`、`git tag` を実行しません。サブモジュール更新だけが GUI の起動する Git コマンドで、確認後にポインターを移動するだけです。
@@ -246,6 +284,33 @@ Web のみ、選択したプラットフォームのみ、または現在のホ�
 - **停止の猶予は 5 秒で固定です。** バックエンドプロセスやジョブの停止は最大 5 秒の正常終了を待ってからプロセスツリーを強制終了します。`StopGraceSeconds` 設定は予約フィールドで、v2 では接続されていません。
 - **開発者向けログは中国語固定です。** タスク名・ステップ名とジョブマネージャーが出力するシステム行は固定の中国語開発者ログで、v2 では UI 言語に追従しません。
 - **v2 の対象は Windows x64 と Linux x64 です。** macOS などその他のプラットフォームはビルド・テスト・保証の対象外です。
+
+### 旧ヘルパースクリプト
+
+受け入れ後に削除できるスクリプトは次のとおりです。削除前にバックアップまたはブランチを残すことを推奨します：
+
+| スクリプト | 代替する機能 |
+| --- | --- |
+| `build_all.bat` / `build_all.sh` | ダッシュボードの一括起動、またはバックエンドとフロントエンドのビルド |
+| `build_web.bat` / `build_web.sh` | フロントエンドの Web ビルドと Web デプロイ |
+| `build.bat` | バックエンドのクイックビルドとフロントエンドのビルド |
+| `run.bat` | バックエンドの実行とフロントエンドのデバッグ |
+| `submodule_update.bat` / `submodule_update.sh`（ルート） | メンテナンスページ |
+| `frontend/build_all.bat` / `.sh` | フロントエンドのマルチプラットフォームビルド |
+| `frontend/run.bat` | フロントエンドのデバッグ |
+| `frontend/submodule_update.bat` / `.sh` | メンテナンスページ |
+| `sync_assets.bat` / `sync_assets.sh` | 共有アセットの同期 |
+| `frontend/script/build_*.bat` / `.sh` | フロントエンドの各プラットフォームビルドとアイコン生成 |
+
+次のものは残す必要があります：
+
+| ファイルまたはディレクトリ | 理由 |
+| --- | --- |
+| `go-build-all/`（サブモジュール） | リリースビルドがこれを呼び出します |
+| `frontend/flutter-build-all/`（サブモジュール） | フロントエンドのビルドがこれを呼び出します |
+| `build.ini`、`frontend/build.ini` | パラメータの取得元で、プログラムは書き戻しません |
+| `.gitmodules`、Go と Flutter のソース | ビルドの入力 |
+| `frontend/pkg-web.bat` | パッケージ用ツールで、プログラムでは代替しません |
 
 ## ライセンス
 
@@ -273,7 +338,3 @@ See the Mulan PSL v2 for more details.
 ## 関連ドキュメント
 
 - [GitHub リポジトリ](https://github.com/kagurazakayashi/gf-build-all) — ソースコード、Issue、リリース。
-- [docs/requirements.md](docs/requirements.md) — 機能要件と受け入れ基準。
-- [docs/architecture.md](docs/architecture.md) — モジュール契約とビルド／デプロイのマッピング。
-- [docs/build.md](docs/build.md) — クロスプラットフォームビルドと依存関係の詳細。
-- [AGENTS.md](AGENTS.md) — AI 開発者・保守担当者向けのガイド（ローカルファイルのため未コミット）。

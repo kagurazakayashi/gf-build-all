@@ -3,12 +3,12 @@
 /.tmp/
 /logs/
 /dist/
+/docs/
 /config.json
 *.exe
 *.log
 *.test
-
-# 不得提交的本地文件
-AGENTS.md
-MEMORY.md
-.wpscomate
+*.syso
+A*.md
+M*.md
+.*

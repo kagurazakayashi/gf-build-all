@@ -6,9 +6,6 @@ GF Build All (`gf-build-all`) is a single-window, portable desktop application t
 
 Typical use: copy `GFBuildAll.exe` into a repository such as `P:\mt2\backend` (Go backend + Flutter Web frontend), open the project, press one-click start on the dashboard (quick-build the backend → start the backend → start the frontend), interact with `r`/`R`/`q` in the Flutter command window, and press one-click stop when done. The program implements the old `bat`/`sh` helper flows natively, so those scripts are no longer required. The UI is available in Simplified Chinese, Traditional Chinese, English and Japanese, and can be switched at runtime.
 
-![GF Build All — overview](docs/images/overview.png)
-![GF Build All — backend page](docs/images/backend.png)
-
 ## Features
 
 - **Project detection** — one click recognizes a target repository (`go.mod`, `build.ini`, `go-build-all/`, `frontend/`, `frontend/build.ini`, `flutter-build-all/`), keeps a recent-project list, and tells you what is missing instead of failing. If the executable is started from inside a repository (its root or a subdirectory), the containing project is opened automatically.
@@ -39,7 +36,7 @@ Typical use: copy `GFBuildAll.exe` into a repository such as `P:\mt2\backend` (G
 ### Linux
 
 - Linux x64 with an X11 desktop session, tested on Xfce.
-- Go 1.26 or newer, `gcc`, `pkg-config`, and the GL / X11 development packages listed in [docs/build.md](docs/build.md); a CJK font such as Noto CJK is recommended for Chinese text.
+- Go 1.26 or newer, `gcc`, `pkg-config`, and the GL / X11 development packages listed under *Linux* below; a CJK font such as Noto CJK is recommended for Chinese text.
 - Build on the target machine: cgo rules out cross-compiling the GUI from Windows.
 
 ### Target repository (optional)
@@ -58,6 +55,26 @@ The application is usable without a project; build and run features need a repos
 ```
 
 The GUI does not bundle these tools and does not modify the repository; it only calls what is already there and writes to ignored output directories (`bin/`, `build/`, `frontend/bin/`, `internal/server/web_dist/`).
+
+## Repository Layout
+
+| Path | Responsibility |
+| --- | --- |
+| `main.go` | Entry point: CLI flags, logging, wiring and shutdown |
+| `internal/app/` | UI-free application facade: lifecycle, actions, job manager, event bus, options, health, self-test |
+| `internal/config/` | Portable `config.json` (window, language, theme, limits, recent projects) |
+| `internal/project/` | Read-only detection of the target repository (`go.mod`, `build.ini`, frontend, scripts) |
+| `internal/env/` | Toolchain detection for Go, Dart, Flutter and Git |
+| `internal/ini/` | INI parsing for `build.ini` (the GUI reads it and never writes it) |
+| `internal/runner/` | Process execution, output capture and decoding, log files (v1 job engine) |
+| `internal/termrun/` | Runs every job in its own visible command window (v2) |
+| `internal/build/` | Build and maintenance plans: command construction, output naming, path checks (pure logic) |
+| `internal/deploy/` | Copies the running executable into a target repository |
+| `internal/i18n/` | Four-language message bundle and embedded locale files |
+| `internal/ui/` | Fyne shell: window, theme, pages, widgets and icons |
+| `tools/i18n-extract/` | Message-key extractor and consistency checker (not part of the binary) |
+
+Only `internal/ui/` and `main.go` import Fyne; every other `internal/` package stays headless and can be tested without a GUI.
 
 ## Build from Source
 
@@ -120,6 +137,27 @@ go test ./...
 go run ./tools/i18n-extract -lint    # four-language message consistency
 ./bin/gf-build-all --selftest        # headless JSON self-test report
 ```
+
+## Troubleshooting
+
+Common build problems:
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `build constraints exclude all Go files` or cgo errors | `CGO_ENABLED=0`, or no gcc on `PATH` | set `CGO_ENABLED=1` and add `mingw64\bin` to `PATH`, or set `CC` |
+| `gcc: not found`, `cc1.exe` errors | MSYS2 missing or wrong path | install MSYS2 mingw-w64 and check `gcc.exe --version` |
+| `go mod tidy` times out | network | set `GOPROXY=https://goproxy.cn,direct` |
+| Linux start fails on missing `libGL.so` / `libX11.so` | runtime libraries absent | install the packages listed above |
+| Linux window opens but Chinese renders as boxes | no CJK font | install `noto-fonts-cjk` / `fonts-noto-cjk`, or point `FYNE_FONT` at a font file |
+| Double-clicking the exe shows no window | development build, or the build failed | use the release flags; the development build keeps a console, so start it from a terminal |
+| `--selftest` exits 1 | initialization failed | read the JSON `error` field on stderr |
+
+Linux runtime notes: an X11 display must be available (a build machine without a logged-in session fails at startup); under software rendering the first frame is slow, which is normal; on small machines build with `go build -p 2` and run the GUI smoke test serially.
+
+Two issues that come from the target repository, not from this program:
+
+- **`LNK1104: cannot open file ...\jvm.lib` on a Flutter Windows build.** The stale `frontend/build/windows/CMakeCache.txt` remembers a JDK that no longer exists. Delete that build-cache directory, point `JAVA_HOME` at a JDK that really contains `include/jni.h` and `lib/jvm.lib`, then rebuild.
+- **Linux one-click start reports `failed` and one-click stop does nothing.** `xfce4-terminal` reuses a single instance over D-Bus; the program passes `--disable-server` so every job gets its own window. If it still happens, check `xfce4-terminal --version` and any custom `terminalrc`.
 
 ## Usage
 
@@ -235,7 +273,7 @@ They are stored next to the executable (portable mode). If that directory is rea
 - **Command windows are provided by the operating system.** Windows uses `cmd.exe`. Linux needs a terminal emulator from a fixed probe list (`x-terminal-emulator`, `xfce4-terminal`, `gnome-terminal`, `konsole`, `xterm`); when none is available the operation degrades to a background run whose output is written to a log file and the UI shows a warning instead of a window.
 - **Command windows stay open.** After a job finishes the window waits for a key press (Windows `pause`, Linux terminal hold) so the output is not lost. If you close the window before the job reports completion, the job is recorded as failed (the completion marker never arrives).
 - **No in-app terminal.** Interaction happens inside the native command window (for `flutter run`, press `r`/`R`/`q` there). The application does not emulate a terminal, does not capture the window output into a built-in console, and does not provide PTY features such as raw keys or resize.
-- **Old helper scripts are no longer needed.** The program implements the `build_all`, `build_web`, `sync_assets`, `submodule_update` and `run` flows natively and offers no script page; the repository's `bat`/`sh` scripts can be deleted after acceptance (see `docs/requirements.md` for the list). No arbitrary script execution is provided.
+- **Old helper scripts are no longer needed.** The program implements the `build_all`, `build_web`, `sync_assets`, `submodule_update` and `run` flows natively and offers no script page; the repository's `bat`/`sh` scripts can be deleted after acceptance (see [Old helper scripts](#old-helper-scripts)). No arbitrary script execution is provided.
 - **No tracked-file edits.** The GUI never writes to `build.ini`, `build.ini` overrides, `.gitignore`, `.gitmodules` or source files; build parameters are stored in the GUI's own `options.json`.
 - **Installing does not reject tracked targets.** The install action only runs `git check-ignore` and warns; it does not refuse a target that Git already tracks, and it never edits `.gitignore` (the suggested line must be added by you).
 - **No Git writes.** The GUI never runs `git add`, `git commit`, `git push` or `git tag`; submodule updates are the only Git commands it starts, and they only move pointers after your confirmation.
@@ -246,6 +284,33 @@ They are stored next to the executable (portable mode). If that directory is rea
 - **Stop grace is fixed at 5 seconds.** Stopping a backend process or job waits up to five seconds for a graceful exit, then force-kills the process tree. The `StopGraceSeconds` setting is reserved and not wired in v2.
 - **Developer log lines stay Chinese.** Task and step titles plus the system lines emitted by the job manager are fixed Chinese developer logs; they do not follow the UI language in v2.
 - **v2 targets Windows x64 and Linux x64.** macOS is not built or tested; other platforms are not promised.
+
+### Old helper scripts
+
+These scripts can be deleted once the program has been accepted; a backup or a branch is still recommended before deleting:
+
+| Script | Replaced by |
+| --- | --- |
+| `build_all.bat` / `build_all.sh` | dashboard one-click start, or the backend and frontend builds |
+| `build_web.bat` / `build_web.sh` | frontend Web build and Web deployment |
+| `build.bat` | backend quick build plus frontend build |
+| `run.bat` | backend run and frontend debug |
+| `submodule_update.bat` / `submodule_update.sh` (root) | maintenance page |
+| `frontend/build_all.bat` / `.sh` | frontend multi-platform build |
+| `frontend/run.bat` | frontend debug |
+| `frontend/submodule_update.bat` / `.sh` | maintenance page |
+| `sync_assets.bat` / `sync_assets.sh` | shared asset sync |
+| `frontend/script/build_*.bat` / `.sh` | frontend platform builds and icon generation |
+
+These must stay:
+
+| Item | Reason |
+| --- | --- |
+| `go-build-all/` (submodule) | release builds call it |
+| `frontend/flutter-build-all/` (submodule) | frontend builds call it |
+| `build.ini`, `frontend/build.ini` | parameter source; the GUI never writes them |
+| `.gitmodules`, Go and Flutter sources | build inputs |
+| `frontend/pkg-web.bat` | packaging helper that is not replaced |
 
 ## License
 
@@ -273,7 +338,3 @@ See the Mulan PSL v2 for more details.
 ## See Also
 
 - [GitHub repository](https://github.com/kagurazakayashi/gf-build-all) — source code, issues and releases.
-- [docs/requirements.md](docs/requirements.md) — feature requirements and acceptance criteria.
-- [docs/architecture.md](docs/architecture.md) — module contracts and build/deploy mapping.
-- [docs/build.md](docs/build.md) — detailed cross-platform build and dependency notes.
-- [AGENTS.md](AGENTS.md) — guidance for AI developers and maintainers (local file, not committed).

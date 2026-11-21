@@ -1,12 +1,12 @@
-// Command i18n-extract 從 docs/ui-strings.md 抽取 zh-Hans 訊息鍵表，
+// Command i18n-extract 從 tools/i18n-extract/ui-strings.md 抽取 zh-Hans 訊息鍵表，
 // 產生 internal/i18n/locales/zh-Hans.json。
 //
 // 用法（於倉庫根目錄執行）：
 //
 //	go run ./tools/i18n-extract            # 重新產生 zh-Hans.json
-//	go run ./tools/i18n-extract -check     # 僅檢查現有檔案是否與文件一致（不一致時離開碼 1）
+//	go run ./tools/i18n-extract -check     # 僅檢查現有檔案是否與文案源稿一致（不一致時離開碼 1）
 //	go run ./tools/i18n-extract -lint      # 比對 locales 目錄四語的鍵集合、鍵順序、空值與佔位符
-//	go run ./tools/i18n-extract -src docs/ui-strings.md -out internal/i18n/locales/zh-Hans.json
+//	go run ./tools/i18n-extract -src tools/i18n-extract/ui-strings.md -out internal/i18n/locales/zh-Hans.json
 //
 // 只解析標頭為「| key | zh-Hans 原文 | 使用位置/備註 |」的 Markdown 表格，
 // 因此 §1.1 的佔位符說明表不會被誤收。表格中出現的 \| 轉義直線、
@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	defaultSrc        = "docs/ui-strings.md"
+	defaultSrc        = "tools/i18n-extract/ui-strings.md"
 	defaultOut        = "internal/i18n/locales/zh-Hans.json"
 	defaultLocalesDir = "internal/i18n/locales"
 	baseLocaleName    = "zh-Hans.json"

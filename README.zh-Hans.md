@@ -6,9 +6,6 @@ GF Build All（`gf-build-all`）是一个单窗口、便携的桌面程序，用
 
 典型用法：把 `GFBuildAll.exe` 复制到例如 `P:\mt2\backend`（Go 后端 + Flutter Web 前端）这样的仓库中，打开项目，在主页点「一键启动前后端」（先快速构建后端 → 启动后端 → 启动前端），在 Flutter 命令窗口里直接按 `r`/`R`/`q` 交互，结束时点「一键停止前后端」。旧 `bat`/`sh` 辅助脚本已由程序原生实现替代，无需再保留。界面支持简体中文、繁体中文、英语、日语，可在运行时切换。
 
-![GF Build All — overview](docs/images/overview.png)
-![GF Build All — backend page](docs/images/backend.png)
-
 ## 功能特性
 
 - **项目自动识别** —— 一键识别目标仓库（`go.mod`、`build.ini`、`go-build-all/`、`frontend/`、`frontend/build.ini`、`flutter-build-all/`），维护最近项目列表，缺失部分会明确提示而不是直接失败。若可执行文件位于目标仓库内（根目录或其子目录），启动时会自动打开所在项目。
@@ -39,7 +36,7 @@ GF Build All（`gf-build-all`）是一个单窗口、便携的桌面程序，用
 ### Linux
 
 - Linux x64，需要 X11 桌面会话（已在 Xfce 上验证）。
-- Go 1.26 或更高版本、`gcc`、`pkg-config`，以及 [docs/build.md](docs/build.md) 中列出的 GL / X11 开发包；中文显示建议安装 Noto CJK 等 CJK 字体。
+- Go 1.26 或更高版本、`gcc`、`pkg-config`，以及下文 Linux 构建章节列出的 GL / X11 开发包；中文显示建议安装 Noto CJK 等 CJK 字体。
 - 需在目标平台本机构建：cgo 使 GUI 无法从 Windows 交叉编译。
 
 ### 目标仓库（可选）
@@ -58,6 +55,26 @@ GF Build All（`gf-build-all`）是一个单窗口、便携的桌面程序，用
 ```
 
 本 GUI 不内置这些工具、也不修改仓库；它只调用仓库已有的东西，并写入被忽略的输出目录（`bin/`、`build/`、`frontend/bin/`、`internal/server/web_dist/`）。
+
+## 仓库结构
+
+| 路径 | 职责 |
+| --- | --- |
+| `main.go` | 入口：命令行参数、日志初始化、装配与退出 |
+| `internal/app/` | 不依赖 Fyne 的应用门面：生命周期、动作、任务管理、事件总线、参数、健康检查与自检 |
+| `internal/config/` | 便携配置 `config.json`（窗口、语言、主题、限制、最近项目） |
+| `internal/project/` | 只读探测目标仓库（`go.mod`、`build.ini`、前端、脚本） |
+| `internal/env/` | 探测 Go、Dart、Flutter、Git 工具链 |
+| `internal/ini/` | 解析 `build.ini`（程序只读，从不写回） |
+| `internal/runner/` | 进程执行、输出采集与解码、日志落盘（v1 任务引擎） |
+| `internal/termrun/` | 让每个任务在独立的命令窗口里运行（v2） |
+| `internal/build/` | 构建与维护计划：命令构造、产物命名、路径校验（纯逻辑） |
+| `internal/deploy/` | 把运行中的可执行文件复制到目标仓库 |
+| `internal/i18n/` | 四语消息包与内嵌语言文件 |
+| `internal/ui/` | Fyne 外壳：窗口、主题、页面、控件与图标 |
+| `tools/i18n-extract/` | 消息键提取与一致性检查工具（不进入程序） |
+
+只有 `internal/ui/` 与 `main.go` 导入 Fyne，其余 `internal/` 包都保持无界面、可单独测试。
 
 ## 从源码构建
 
@@ -120,6 +137,27 @@ go test ./...
 go run ./tools/i18n-extract -lint    # 四语文案一致性
 ./bin/gf-build-all --selftest        # 无窗口 JSON 自检报告
 ```
+
+## 排障
+
+构建时的常见问题：
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| 报 `build constraints exclude all Go files` 或 cgo 相关错误 | `CGO_ENABLED=0`，或 `PATH` 里没有 gcc | 设 `CGO_ENABLED=1`，并把 `mingw64\bin` 加进 `PATH` 或设置 `CC` |
+| 报 `gcc: not found`、`cc1.exe` 错误 | 未安装 MSYS2 或路径不对 | 安装 MSYS2 mingw-w64，并确认 `gcc.exe --version` 可用 |
+| `go mod tidy` 超时 | 网络 | 设置 `GOPROXY=https://goproxy.cn,direct` |
+| Linux 启动报缺少 `libGL.so` / `libX11.so` | 运行库缺失 | 安装上文列出的软件包 |
+| Linux 窗口能开但中文显示方框 | 缺 CJK 字体 | 安装 `noto-fonts-cjk` / `fonts-noto-cjk`，或用 `FYNE_FONT` 指向字体文件 |
+| 双击 exe 没有窗口 | 用了开发版，或构建失败 | 用发布版参数构建；开发版保留控制台，请从终端启动查看报错 |
+| `--selftest` 退出码为 1 | 初始化失败 | 查看 stderr 里 JSON 的 `error` 字段 |
+
+Linux 运行环境注意：需要有可用的 X11 显示（桌面会话未登录的构建机会在启动时失败）；软件渲染下首帧较慢，属正常现象；内存较小的机器建议用 `go build -p 2`，并与界面冒烟串行执行。
+
+有两个问题来自目标仓库，与本程序无关：
+
+- **Flutter Windows 构建报 `LNK1104: cannot open file ...\jvm.lib`。** `frontend/build/windows/CMakeCache.txt` 里残留了已不存在的 JDK 路径：删掉这个构建缓存目录，把 `JAVA_HOME` 指向确实带有 `include/jni.h` 与 `lib/jvm.lib` 的 JDK，再重新构建。
+- **Linux 一键启动显示 `failed`、一键停止无效。** `xfce4-terminal` 默认通过 D-Bus 复用单实例，程序会给它加 `--disable-server`，让每个任务各自开窗；若仍复现，检查 `xfce4-terminal --version` 与自定义的 `terminalrc`。
 
 ## 使用说明
 
@@ -235,7 +273,7 @@ go run ./tools/i18n-extract -lint    # 四语文案一致性
 - **命令窗口由操作系统提供。** Windows 使用 `cmd.exe`；Linux 需要从固定探测清单（`x-terminal-emulator`、`xfce4-terminal`、`gnome-terminal`、`konsole`、`xterm`）中找到终端模拟器；若都不可用，操作会降级为后台执行并把输出写入日志文件，界面显示降级警告而不是窗口。
 - **命令窗口会保留。** 任务结束后窗口等待按键（Windows `pause`、Linux 终端 hold）再关闭，避免输出一闪而过。若在任务报告完成前关闭窗口，任务会被记为失败（完成标记永远不会到达）。
 - **没有程序内终端。** 交互在原生命令窗口中进行（`flutter run` 时直接在该窗口按 `r`/`R`/`q`）。程序不模拟终端、不把窗口输出采集到内置控制台，也不提供 PTY 特性（原始按键、终端尺寸变化等）。
-- **旧辅助脚本不再需要。** 程序原生实现了 `build_all`、`build_web`、`sync_assets`、`submodule_update` 与 `run` 流程，且不再提供脚本页；验收通过后目标仓库的 `bat`/`sh` 脚本可以删除（清单见 `docs/requirements.md`）。程序不提供任意脚本执行入口。
+- **旧辅助脚本不再需要。** 程序原生实现了 `build_all`、`build_web`、`sync_assets`、`submodule_update` 与 `run` 流程，且不再提供脚本页；验收通过后目标仓库的 `bat`/`sh` 脚本可以删除（清单见[旧辅助脚本](#旧辅助脚本)）。程序不提供任意脚本执行入口。
 - **不修改被跟踪文件。** GUI 从不写 `build.ini`、`build.ini` 覆盖文件、`.gitignore`、`.gitmodules` 或源码；构建参数保存在 GUI 自己的 `options.json` 中。
 - **安装不拒绝被跟踪的目标。** 安装动作只执行 `git check-ignore` 检查并给出警告，不会拒绝已被 Git 跟踪的文件，也绝不修改 `.gitignore`（建议行需你手动添加）。
 - **不执行 Git 写操作。** GUI 从不运行 `git add`、`git commit`、`git push`、`git tag`；子模块更新是它唯一会启动的 Git 命令，且只在确认后移动指针。
@@ -246,6 +284,33 @@ go run ./tools/i18n-extract -lint    # 四语文案一致性
 - **停止宽限固定为 5 秒。** 停止后端进程或任务时最多等待 5 秒优雅退出，随后强制结束进程树；`StopGraceSeconds` 设置项为保留字段，v2 未接线。
 - **开发者日志固定为中文。** 任务/步骤标题与任务管理器生成的系统行属于固定的中文开发者日志，v2 不随界面语言切换。
 - **v2 目标平台为 Windows x64 与 Linux x64。** 不构建、不测试、不承诺 macOS 与其他平台。
+
+### 旧辅助脚本
+
+验收通过后，下面这些脚本可以删除；删除前仍建议留一份备份或分支：
+
+| 脚本 | 由什么替代 |
+| --- | --- |
+| `build_all.bat` / `build_all.sh` | 主页一键启动，或后端与前端构建 |
+| `build_web.bat` / `build_web.sh` | 前端 Web 构建与 Web 部署 |
+| `build.bat` | 后端快速构建加前端构建 |
+| `run.bat` | 后端运行与前端调试 |
+| `submodule_update.bat` / `submodule_update.sh`（根目录） | 维护页 |
+| `frontend/build_all.bat` / `.sh` | 前端多平台构建 |
+| `frontend/run.bat` | 前端调试 |
+| `frontend/submodule_update.bat` / `.sh` | 维护页 |
+| `sync_assets.bat` / `sync_assets.sh` | 共享资源同步 |
+| `frontend/script/build_*.bat` / `.sh` | 前端各平台构建与图标生成 |
+
+这些必须保留：
+
+| 文件或目录 | 原因 |
+| --- | --- |
+| `go-build-all/`（子模块） | 发布构建要调用它 |
+| `frontend/flutter-build-all/`（子模块） | 前端构建要调用它 |
+| `build.ini`、`frontend/build.ini` | 参数来源；程序从不写回 |
+| `.gitmodules`、Go 与 Flutter 源码 | 构建输入 |
+| `frontend/pkg-web.bat` | 打包工具，程序不替代 |
 
 ## 许可证
 
@@ -273,7 +338,3 @@ See the Mulan PSL v2 for more details.
 ## 另见
 
 - [GitHub 仓库](https://github.com/kagurazakayashi/gf-build-all) —— 源代码、问题反馈与发布。
-- [docs/requirements.md](docs/requirements.md) —— 功能需求与验收标准。
-- [docs/architecture.md](docs/architecture.md) —— 模块契约与构建/部署映射。
-- [docs/build.md](docs/build.md) — 详细的跨平台构建与依赖说明。
-- [AGENTS.md](AGENTS.md) —— 面向 AI 开发者与维护者的说明（本地文件，不提交）。

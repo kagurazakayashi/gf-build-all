@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>GF Build All — 开箱装填 v3 终稿</title>
+  <rect x="32" y="32" width="448" height="448" rx="96" fill="#4FB6E6"/>
+  <path id="open-box" fill="#FFFFFF" d="M104 160L192 248L184 272V336H328V272L320 248L408 160L448 208L384 272H400V392Q400 424 368 424H144Q112 424 112 392V272H128L64 208Z"/>
+  <rect id="box-interior" x="184" y="272" width="144" height="64" fill="#FFA9BC"/>
+  <rect id="build-product" x="176" y="64" width="160" height="160" rx="24" fill="#FFB7C5"/>
+</svg>
