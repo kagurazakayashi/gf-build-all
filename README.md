@@ -10,13 +10,14 @@ Typical use: copy `GFBuildAll.exe` into a repository such as `P:\mt2\backend` (G
 
 - **Project detection** — one click recognizes a target repository (`go.mod`, `build.ini`, `go-build-all/`, `frontend/`, `frontend/build.ini`, `flutter-build-all/`), keeps a recent-project list, and tells you what is missing instead of failing. If the executable is started from inside a repository (its root or a subdirectory), the containing project is opened automatically.
 - **Backend quick build** — `go build` with build tags and the debug flags `-gcflags=all=-N -l`, with presets such as *quick build and restart* and *quick build + frontend Web and restart*; the build runs in its own command window.
-- **Backend release build** — calls `go-build-all` for one or many platforms, with jobs / analyze / l10n / CGO / version / output name; asks for confirmation because the tool recreates `bin/`; output is shown in a command window.
+- **Backend release build** — calls `go-build-all` for one or many platforms, with build tags / jobs / analyze / l10n / CGO / trimpath / version / output name; asks for confirmation because the tool recreates `bin/`; output is shown in a command window.
 - **Frontend build** — calls `flutter-build-all` for Web, Windows, Linux, Android, macOS and iOS (platforms unavailable on the host are grayed out), optional icon generation, Web `base href`, Web font embedding and a masked proxy; the build runs in its own command window.
 - **Shared asset sync and Web deployment** — copies `file/unit.json` into the frontend asset directories, and replaces `internal/server/web_dist/` with the Web build output (creates an `embed_placeholder` file when the output is missing, so the Go `//go:embed` build still compiles). These are in-app file steps and need no window.
 - **Flutter debug run** — `flutter run` with a device picker (the host's native desktop device is preselected) and extra arguments; it starts in its own command window, where `r` (hot reload), `R` (hot restart) and `q` (quit) are typed directly.
 - **Run the backend service** — start / stop the backend from the dashboard or the backend page; the service runs in its own command window. Stop asks the process tree to exit first and forces termination when it does not, and the first-run configuration URL (`http://127.0.0.1:<port>/config`) is detected.
 - **Dashboard quick controls** — backend start / stop, frontend start / stop, one-click *start frontend + backend* (quick-build the backend first, then start the backend, then the frontend; aborts at the first failing step) and one-click *stop frontend + backend* (frontend first, then backend).
-- **External command windows** — every build, service and debug session opens a separate system terminal: `cmd.exe` on Windows, a detected terminal emulator on Linux; the window keeps the output visible after completion (`pause` / hold).
+- **External command windows** — every build, service and debug session opens a separate system terminal: `cmd.exe` on Windows, a detected terminal emulator on Linux; the window closes automatically when the task finishes by default, and a setting can keep it open (`pause` / hold) for inspection.
+- **Global busy indicator** — while a one-shot task (e.g. build, install, script run or submodule update) is running, the main window shows a full-width busy bar directly below the top bar with the text *Running: {task} (elapsed {elapsed})* — plus the task count when several run in parallel (and *Preparing…* before the first job exists). The window title gains a *(running)* suffix at the same time. Both disappear automatically when the task finishes. Long-running services (backend service, debug sessions, `flutter run`) do not trigger this indicator; their state stays visible in the top-bar badge and the status bar.
 - **Maintenance** — the root `submodule_update` flow (submodule URL sync, submodule update with optional `--remote`, font extraction, Flutter Web initialization, `dart pub get`) with each command segment in its own window and a `git submodule status` summary.
 - **Native replacement for the old scripts** — the program implements the `build_all`, `build_web`, `sync_assets`, `submodule_update` and `run` flows itself; the repository's `bat`/`sh` helper scripts are no longer required, and there is no in-app script page.
 - **UI** — six pages (Overview, Backend, Frontend, Maintenance, Settings, About), four languages switched at runtime, light / dark / system theme, keyboard shortcuts (`F1` opens the shortcut help).
@@ -103,7 +104,7 @@ go build -trimpath -ldflags "-H windowsgui -s -w" -o bin/GFBuildAll.exe .
 The version/commit/build-time strings are injection points:
 
 ```powershell
-go build -trimpath -ldflags "-H windowsgui -s -w -X main.Version=1.0.0 -X main.Commit=<hash> -X main.BuildTime=<time>" -o bin/GFBuildAll.exe .
+go build -trimpath -ldflags "-H windowsgui -s -w -X main.Version=1.1.0 -X main.Commit=<hash> -X main.BuildTime=<time>" -o bin/GFBuildAll.exe .
 ```
 
 `-H windowsgui` removes the console window; child processes are started hidden as well, so no black boxes appear.
@@ -179,7 +180,7 @@ All output for these actions appears in separate command windows; the quick-cont
 ### Backend builds
 
 - **Quick build** (backend tab): builds the local binary with the backend tags and the debug optimization flag. Tags, output name and the debug flag are editable; *quick build and restart* and *quick build + frontend Web and restart* run the steps in order and stop at the first failure. The build opens in its own command window.
-- **Release build**: choose one or more platform patterns (initial values come from `build.ini [platform] target`), adjust jobs / analyze / l10n / CGO / version / name, then start. The tool deletes and recreates `bin/`, so the GUI asks for confirmation first; the build then runs in its own command window.
+- **Release build**: choose one or more platform patterns (initial values come from `build.ini [platform] target`), adjust tags / jobs / analyze / l10n / CGO / trimpath / version / name, then start. The tool deletes and recreates `bin/`, so the GUI asks for confirmation first; the build then runs in its own command window. The release tags are passed to `go-build-all` as the native `--tags=<csv>` argument; the GUI always passes it — including an empty `--tags=` — so the form overrides `build.ini [build] tags` and stays the single source of truth. Trimpath is read from `build.ini [build] trimpath` by default and always passed as `--trimpath=true|false`, overriding the INI value the same way.
 
 ### Frontend builds and Web deployment
 
@@ -195,11 +196,11 @@ The maintenance page reproduces the root `submodule_update` script: submodule UR
 
 ### Command windows and logs
 
-Every build, service start and debug session opens a separate command window: `cmd.exe` on Windows, a detected terminal emulator on Linux. The window prints `[gf] step i/N: <title>` before each step, keeps the output visible after completion (`pause` on Windows, terminal hold on Linux), and is the place to read or interact with the running tool. Closing the window before the job has reported completion is treated as a failure. The application itself has no built-in console; a compact per-job summary is appended to `logs/jobs.log`, and the generated wrapper scripts stay in `logs/term/` for debugging.
+Every build, service start and debug session opens a separate command window: `cmd.exe` on Windows, a detected terminal emulator on Linux. The window prints `[gf] step i/N: <title>` before each step and is the place to read or interact with the running tool. By default it closes as soon as the task finishes, so no "press any key" window is left behind; enable **Keep the terminal window open after a task finishes** in Settings to keep the output visible after completion (`pause` on Windows, terminal hold on Linux) and close the window yourself. Closing the window before the job has reported completion is treated as a failure. The application itself has no built-in console; a compact per-job summary is appended to `logs/jobs.log`, and the generated wrapper scripts stay in `logs/term/` for debugging. While a one-shot task is running (including install, deploy and sync tasks that have no external window), the main window does not look idle: a full-width busy bar below the top bar shows *Running: {task} (elapsed {elapsed})* (plus a task count when several run in parallel), and the window title carries a *(running)* suffix; both clear when the task ends. Long-running services (backend service, debug sessions, `flutter run`) are excluded from this indicator.
 
 ### Settings
 
-Language and theme, toolchain detection for Go / Dart / Flutter / Git with recheck, additional `PATH` directories and extra environment variables for child processes (never written to the system environment), storage location information, health problems, and the install-to-project action. The v1 in-app console settings (memory line limit, tab limit, soft wrap, auto-scroll) have been removed.
+Language and theme, toolchain detection for Go / Dart / Flutter / Git with recheck, additional `PATH` directories and extra environment variables for child processes (never written to the system environment), storage location information, health problems, and the install-to-project action. **Keep the terminal window open after a task finishes** controls the command-window tail behaviour: off by default (the window closes as soon as the task ends), on keeps the output visible until you close the window. The v1 in-app console settings (memory line limit, tab limit, soft wrap, auto-scroll) have been removed.
 
 ### Install into the target repository
 
@@ -215,7 +216,7 @@ Before copying, the GUI checks whether the target path is ignored by Git; if it 
 | File | Purpose |
 | --- | --- |
 | `config.json` | Window state, language, theme, log limits, recent projects, install target |
-| `options.json` | Per-project build/run parameters (the GUI never writes `build.ini`) |
+| `options.json` | Per-project build/run parameters and global preferences (the GUI never writes `build.ini`) |
 | `logs/` | Per-job UTF-8 log files |
 
 They are stored next to the executable (portable mode). If that directory is read-only, the application falls back to the user configuration directory (`%AppData%\gf-build-all` on Windows, `~/.config/gf-build-all` on Linux) and shows the actual paths and the reason in Settings. Deleting the files resets the application.
@@ -242,11 +243,12 @@ They are stored next to the executable (portable mode). If that directory is rea
 | Generic name | `[project] appgeneric` | `--appgeneric` | Release build |
 | Target platforms | `[platform] target` | `--target` | Release build, multi-select |
 | CGO | `[build] cgo` | `--cgo` | Release build |
+| Trimpath | `[build] trimpath` | `--trimpath` | Release build; always sent as `true`/`false`, overriding `build.ini` |
 | Parallel jobs | `[build] jobs` | `--jobs` | `0` means automatic |
 | analyze | `[build] analyze` | `--analyze` | Release build |
 | l10n | `[build] l10n` | `--l10n` | Release build |
 | Project directory | `[build] project-dir` | `--project-dir` | The GUI passes an absolute path |
-| Tags | `[build] tags` | *no flag* | Only quick build applies tags; see limitations |
+| Tags | `[build] tags` | `--tags` | Release and quick builds; always passed — an empty value sends `--tags=`, overriding `build.ini` |
 | Quick-build tags | hard-coded in `run.bat` | — | Quick build only |
 | Debug optimization | hard-coded in `run.bat` | — | `-gcflags=all=-N -l`, quick build only |
 
@@ -269,9 +271,9 @@ They are stored next to the executable (portable mode). If that directory is rea
 
 ## Known Limitations and Safety
 
-- **`go-build-all` does not support build tags.** Release builds therefore do not include the tags from `build.ini` (`mqtt`, `alert_advanced`, …). The GUI shows this warning next to the release parameters. An experimental `GOFLAGS`-based tag injection exists but is **off by default** and unverified; quick builds use `go build` with tags and are not affected.
 - **Command windows are provided by the operating system.** Windows uses `cmd.exe`. Linux needs a terminal emulator from a fixed probe list (`x-terminal-emulator`, `xfce4-terminal`, `gnome-terminal`, `konsole`, `xterm`); when none is available the operation degrades to a background run whose output is written to a log file and the UI shows a warning instead of a window.
-- **Command windows stay open.** After a job finishes the window waits for a key press (Windows `pause`, Linux terminal hold) so the output is not lost. If you close the window before the job reports completion, the job is recorded as failed (the completion marker never arrives).
+- **Command windows close when a job finishes by default.** With **Keep the terminal window open after a task finishes** off (the default), the wrapper script exits as soon as the job reports completion, so the window closes by itself and no press-any-key window is left behind — including after "stop all", which only stops the running backend/frontend processes. Turn the setting on to keep the output visible (Windows `pause`, Linux terminal hold) until you close the window. If you close the window before the job reports completion, the job is recorded as failed (the completion marker never arrives).
+- **The main window shows progress while a one-shot task runs.** A full-width busy bar below the top bar shows *Running: {task} (elapsed {elapsed})* and the window title gains a *(running)* suffix; both disappear when the task finishes. It covers one-shot tasks only (build, install, script run, submodule update — including in-process tasks such as install, deploy and sync that have no external window); long-running services (backend service, debug sessions, `flutter run`) keep their state in the top-bar badge and the status bar instead.
 - **No in-app terminal.** Interaction happens inside the native command window (for `flutter run`, press `r`/`R`/`q` there). The application does not emulate a terminal, does not capture the window output into a built-in console, and does not provide PTY features such as raw keys or resize.
 - **Old helper scripts are no longer needed.** The program implements the `build_all`, `build_web`, `sync_assets`, `submodule_update` and `run` flows natively and offers no script page; the repository's `bat`/`sh` scripts can be deleted after acceptance (see [Old helper scripts](#old-helper-scripts)). No arbitrary script execution is provided.
 - **No tracked-file edits.** The GUI never writes to `build.ini`, `build.ini` overrides, `.gitignore`, `.gitmodules` or source files; build parameters are stored in the GUI's own `options.json`.

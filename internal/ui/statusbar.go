@@ -41,13 +41,15 @@ func newStatusBar(u *UI) *statusBar {
 	s.path = widget.NewLabel(u.tr("project.none"))
 	s.path.Truncation = fyne.TextTruncateEllipsis
 	s.path.Importance = widget.LowImportance
-	s.pathBox = newMinSizeBox(s.path, 160, 0)
+	// HBox 會把子物件拉滿高度；Label 以 Center 包裝（在固定最小寬度盒內）
+	// 才與同排的複製按鈕共用同一條垂直中線。
+	s.pathBox = newMinSizeBox(vCenter(s.path), 160, 0)
 	s.tools = widget.NewLabel(u.tr("status.notDetected"))
 	s.tools.Importance = widget.LowImportance
-	s.toolsBox = newMinSizeBox(s.tools, 96, 0)
+	s.toolsBox = newMinSizeBox(vCenter(s.tools), 96, 0)
 	s.jobs = widget.NewLabel(u.tr("status.ready"))
 	s.jobs.Importance = widget.LowImportance
-	s.jobsBox = newMinSizeBox(s.jobs, 72, 0)
+	s.jobsBox = newMinSizeBox(vCenter(s.jobs), 72, 0)
 	s.version = widget.NewLabel("")
 	s.version.Importance = widget.LowImportance
 	s.copyBtn = newIconButton(theme.ContentCopyIcon(), "", s.copyPath)
@@ -55,7 +57,7 @@ func newStatusBar(u *UI) *statusBar {
 
 	row := container.NewBorder(nil, nil,
 		padded(0, Space2, 0, 0, s.pathBox),
-		container.NewHBox(s.toolsBox, widget.NewSeparator(), s.jobsBox, widget.NewSeparator(), s.version, s.copyBtn),
+		container.NewHBox(s.toolsBox, widget.NewSeparator(), s.jobsBox, widget.NewSeparator(), vCenter(s.version), s.copyBtn),
 		hFill(),
 	)
 	s.object = newMinSizeBox(padded(0, Space4, 0, Space4, row), 0, StatusBarHeight)

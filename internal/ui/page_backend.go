@@ -7,8 +7,8 @@ package ui
 //     GUI 永不寫回目標倉庫 build.ini。
 //   - 所有動作經 app 門面的非同步 API（回傳 JobID），狀態與結果由 Bus 事件
 //     更新；UI 更新一律在 Fyne 主 goroutine。
-//   - 發佈建構前必須確認 go-build-all 會清空 bin/；tags 注入為實驗性、
-//     預設關閉並持續顯示風險說明。
+//   - 發佈建構前必須確認 go-build-all 會清空 bin/；發佈 tags 以 go-build-all
+//     原生的 --tags 參數傳遞（空值也傳，覆蓋 build.ini 的 [build] tags）。
 
 import (
 	"strconv"
@@ -37,15 +37,15 @@ type backendForm struct {
 	quickTags  string
 	quickDebug bool
 
-	releaseTargets map[string]bool
-	releaseName    string
-	releaseVersion string
-	releaseJobs    string
-	releaseTags    string
-	releaseAnalyze bool
-	releaseL10n    bool
-	releaseCGO     bool
-	releaseInject  bool
+	releaseTargets  map[string]bool
+	releaseName     string
+	releaseVersion  string
+	releaseJobs     string
+	releaseTags     string
+	releaseAnalyze  bool
+	releaseL10n     bool
+	releaseCGO      bool
+	releaseTrimpath bool
 
 	runExe  string
 	runDir  string
@@ -74,18 +74,18 @@ type backendPage struct {
 	quickButtons   []*widget.Button
 
 	// 發佈建構
-	releaseChecks  map[string]*widget.Check
-	releaseName    *widget.Entry
-	releaseVersion *widget.Entry
-	releaseJobs    *widget.Entry
-	releaseTags    *widget.Entry
-	releaseAnalyze *widget.Check
-	releaseL10n    *widget.Check
-	releaseCGO     *widget.Check
-	releaseInject  *widget.Check
-	releaseCount   *widget.Label
-	releaseButtons []*widget.Button
-	releaseSource  *widget.Label
+	releaseChecks   map[string]*widget.Check
+	releaseName     *widget.Entry
+	releaseVersion  *widget.Entry
+	releaseJobs     *widget.Entry
+	releaseTags     *widget.Entry
+	releaseAnalyze  *widget.Check
+	releaseL10n     *widget.Check
+	releaseCGO      *widget.Check
+	releaseTrimpath *widget.Check
+	releaseCount    *widget.Label
+	releaseButtons  []*widget.Button
+	releaseSource   *widget.Label
 
 	// 執行
 	runExeEntry  *widget.Entry
@@ -131,17 +131,18 @@ func backendFormFromApp(a *app.App) backendForm {
 	proj := a.Project()
 	d := loadProjectIniDefaults(proj)
 	f := backendForm{
-		quickName:      defaultQuickExeName(a),
-		quickTags:      defaultQuickTags,
-		quickDebug:     true,
-		releaseTargets: map[string]bool{},
-		releaseName:    d.backendName,
-		releaseVersion: d.backendVersion,
-		releaseJobs:    strconv.Itoa(d.backendJobs),
-		releaseTags:    d.backendTags,
-		releaseAnalyze: d.backendAnalyze,
-		releaseL10n:    d.backendL10n,
-		releaseCGO:     d.backendCGO,
+		quickName:       defaultQuickExeName(a),
+		quickTags:       defaultQuickTags,
+		quickDebug:      true,
+		releaseTargets:  map[string]bool{},
+		releaseName:     d.backendName,
+		releaseVersion:  d.backendVersion,
+		releaseJobs:     strconv.Itoa(d.backendJobs),
+		releaseTags:     d.backendTags,
+		releaseAnalyze:  d.backendAnalyze,
+		releaseL10n:     d.backendL10n,
+		releaseCGO:      d.backendCGO,
+		releaseTrimpath: d.backendTrimpath,
 	}
 	for _, target := range d.backendTargets {
 		f.releaseTargets[target] = true
@@ -176,7 +177,7 @@ func backendFormFromApp(a *app.App) backendForm {
 		f.releaseAnalyze = po.Backend.Analyze
 		f.releaseL10n = po.Backend.L10n
 		f.releaseCGO = po.Backend.CGO
-		f.releaseInject = po.Backend.InjectTags
+		f.releaseTrimpath = po.Backend.Trimpath
 		f.releaseJobs = strconv.Itoa(po.Backend.Jobs)
 		f.runExe = po.Run.Exe
 		f.runDir = po.Run.Dir
@@ -205,7 +206,7 @@ func (p *backendPage) build() {
 	header.SetTitle(p.tr.t("nav.backend"))
 	header.SetSubtitle(p.tr.t("backend.quick.description"))
 
-	statusRow := container.NewHBox(p.statusBadge.Object(), p.statusLabel)
+	statusRow := container.NewHBox(vCenter(p.statusBadge.Object()), vCenter(p.statusLabel))
 
 	// 語言切換重建時保留目前頁籤。
 	previousTab := 0
@@ -338,27 +339,21 @@ func (p *backendPage) buildReleaseTab() fyne.CanvasObject {
 	p.releaseL10n.SetChecked(p.form.releaseL10n)
 	p.releaseCGO = widget.NewCheck(p.tr.t("build.cgo"), func(v bool) { p.form.releaseCGO = v })
 	p.releaseCGO.SetChecked(p.form.releaseCGO)
-	p.releaseInject = widget.NewCheck(p.tr.t("backend.release.experimentalTags"), func(v bool) {
-		p.form.releaseInject = v
-	})
-	p.releaseInject.SetChecked(p.form.releaseInject)
+	p.releaseTrimpath = widget.NewCheck(p.tr.t("build.trimpath"), func(v bool) { p.form.releaseTrimpath = v })
+	p.releaseTrimpath.SetChecked(p.form.releaseTrimpath)
 
 	clearWarning := wrappingLabel(p.tr.t("backend.release.clearWarning",
 		"path", backendBinDir(p.a.Project())))
 	paramsCard := widget.NewCard(p.tr.t("backend.release.parameters"), "", container.NewVBox(
-		container.NewGridWrap(fyne.NewSize(300, 40), p.releaseAnalyze, p.releaseL10n, p.releaseCGO, p.releaseInject),
+		container.NewGridWrap(fyne.NewSize(300, 40), p.releaseAnalyze, p.releaseL10n, p.releaseCGO, p.releaseTrimpath),
 		labeledField(p.tr.t("build.outputName"), p.releaseName),
 		labeledField(p.tr.t("build.version"), p.releaseVersion),
 		labeledField(p.tr.t("build.jobs"), p.releaseJobs),
 		labeledField(p.tr.t("build.tags"), p.releaseTags),
+		newHint(pagePalette, p.tr.t("backend.release.tagsNative")),
 		newHint(pagePalette, p.tr.t("build.noWriteBack")),
 		widget.NewSeparator(),
 		clearWarning,
-	))
-
-	limitsCard := widget.NewCard(p.tr.t("backend.release.tagsUnsupported"), "", container.NewVBox(
-		wrappingLabel(p.tr.t("backend.release.tagsUnsupported")),
-		wrappingLabel(p.tr.t("backend.release.experimentalHelp")),
 	))
 
 	p.releaseButtons = []*widget.Button{
@@ -373,7 +368,7 @@ func (p *backendPage) buildReleaseTab() fyne.CanvasObject {
 	))
 
 	p.updateReleaseCount()
-	return container.NewVScroll(container.NewVBox(platformsCard, paramsCard, limitsCard, actionCard))
+	return container.NewVScroll(container.NewVBox(platformsCard, paramsCard, actionCard))
 }
 
 // buildRunTab 建立執行子頁。
@@ -439,7 +434,7 @@ func (p *backendPage) buildRunTab() fyne.CanvasObject {
 	p.wizardCard.Hide()
 
 	statusCard := widget.NewCard("", "", container.NewVBox(
-		container.NewHBox(p.runBadge.Object(), p.runInfo),
+		container.NewHBox(vCenter(p.runBadge.Object()), vCenter(p.runInfo)),
 		newHint(pagePalette, p.tr.t("backend.run.externalHint")),
 		container.NewGridWrap(fyne.NewSize(200, 40),
 			p.runButtons[0], p.runButtons[1], p.runButtons[2], p.runButtons[3], p.runButtons[4]),
@@ -580,10 +575,10 @@ func (p *backendPage) saveForm() {
 	po.Backend.Analyze = p.form.releaseAnalyze
 	po.Backend.L10n = p.form.releaseL10n
 	po.Backend.CGO = p.form.releaseCGO
+	po.Backend.Trimpath = p.form.releaseTrimpath
 	po.Backend.Version = strings.TrimSpace(p.form.releaseVersion)
 	po.Backend.Name = strings.TrimSpace(p.form.releaseName)
 	po.Backend.Tags = p.form.releaseTags
-	po.Backend.InjectTags = p.form.releaseInject
 	po.Run.Exe = strings.TrimSpace(p.form.runExe)
 	po.Run.Dir = strings.TrimSpace(p.form.runDir)
 	po.Run.Args = strings.TrimSpace(p.form.runArgs)
@@ -626,15 +621,15 @@ func (p *backendPage) releaseBuildOptions() build.BackendReleaseOptions {
 		jobs = 0
 	}
 	opts := build.BackendReleaseOptions{
-		Targets:    p.selectedReleaseTargets(),
-		Jobs:       &jobs,
-		Analyze:    boolPtrValue(p.form.releaseAnalyze),
-		L10n:       boolPtrValue(p.form.releaseL10n),
-		Cgo:        boolPtrValue(p.form.releaseCGO),
-		Version:    strings.TrimSpace(p.form.releaseVersion),
-		Name:       strings.TrimSpace(p.form.releaseName),
-		Tags:       splitCSV(p.form.releaseTags),
-		InjectTags: p.form.releaseInject,
+		Targets:  p.selectedReleaseTargets(),
+		Jobs:     &jobs,
+		Analyze:  boolPtrValue(p.form.releaseAnalyze),
+		L10n:     boolPtrValue(p.form.releaseL10n),
+		Cgo:      boolPtrValue(p.form.releaseCGO),
+		Trimpath: boolPtrValue(p.form.releaseTrimpath),
+		Version:  strings.TrimSpace(p.form.releaseVersion),
+		Name:     strings.TrimSpace(p.form.releaseName),
+		Tags:     splitCSV(p.form.releaseTags),
 	}
 	if proj := p.a.Project(); proj != nil {
 		opts.Root = proj.Root
@@ -790,7 +785,7 @@ func (p *backendPage) resetReleaseForm() {
 	p.form.releaseAnalyze = d.backendAnalyze
 	p.form.releaseL10n = d.backendL10n
 	p.form.releaseCGO = d.backendCGO
-	p.form.releaseInject = false
+	p.form.releaseTrimpath = d.backendTrimpath
 	p.syncReleaseChecks()
 	p.releaseName.SetText(p.form.releaseName)
 	p.releaseVersion.SetText(p.form.releaseVersion)
@@ -799,7 +794,7 @@ func (p *backendPage) resetReleaseForm() {
 	p.releaseAnalyze.SetChecked(p.form.releaseAnalyze)
 	p.releaseL10n.SetChecked(p.form.releaseL10n)
 	p.releaseCGO.SetChecked(p.form.releaseCGO)
-	p.releaseInject.SetChecked(false)
+	p.releaseTrimpath.SetChecked(p.form.releaseTrimpath)
 	p.showStatus(SevInfo, p.tr.t("status.ready"))
 }
 

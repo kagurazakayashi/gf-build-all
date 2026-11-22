@@ -1,6 +1,6 @@
 # GF Build All 界面文案清单（zh-Hans 源稿）
 
-> 状态：v2 冻结（2026-12-02，键数 663）
+> 状态：v2 冻结（2026-12-02，键数 663；2026-12-09 调整 tags 提示键后 663、新增 build.trimpath 后 664；2026-12-11 新增忙碌提示 4 键，共 668）
 
 ## 1. 使用规则
 
@@ -59,6 +59,7 @@
 | `app.description` | 跨平台项目构建与运行控制工具。 | 关于页、空项目辅助说明可复用。 |
 | `app.windowTitle.withProject` | {projectName} - GF Build All | 窗口标题；连字符两侧保留空格。 |
 | `app.windowTitle.noProject` | GF Build All | 未选择项目时的窗口标题。 |
+| `app.windowTitle.busy` | {title}（执行中） | 有任务进行时的窗口标题后缀；{title} 为原窗口标题。 |
 | `nav.overview` | 操作面板 | 一级导航与操作面板页标题。 |
 | `nav.backend` | 后端 | 一级导航与后端页标题。 |
 | `nav.frontend` | 前端 | 一级导航与前端页标题。 |
@@ -135,6 +136,14 @@
 | `status.finishedWithDuration` | 已完成，用时 {duration} | 任务成功终态。 |
 | `status.pid` | PID {pid} | 运行进程信息。 |
 | `status.exitCode` | 退出码 {code} | 退出信息；PID 等标识不翻译。 |
+
+### 2.4 全局忙碌提示
+
+| key | zh-Hans 原文 | 使用位置/备注 |
+| --- | --- | --- |
+| `busy.waiting` | 正在执行：{task}（已用时间 {elapsed}） | 单任务进行时的全局忙碌条。 |
+| `busy.waitingMultiple` | 正在执行：{task} 等 {count} 个任务（已用时间 {elapsed}） | 多任务并行时的全局忙碌条。 |
+| `busy.preparing` | 正在准备… | 已提交构建但尚无执行中任务。 |
 
 ## 3. 项目选择、检测与操作面板
 
@@ -238,6 +247,7 @@
 | `build.analyze` | 启用 analyze | analyze 参数。 |
 | `build.l10n` | 启用 l10n | l10n 参数。 |
 | `build.cgo` | 启用 CGO | cgo 参数。 |
+| `build.trimpath` | Trimpath（-trimpath） | trimpath 参数（去除构建路径）。 |
 | `build.extraArgs` | 额外参数 | 前端等额外构建/调试参数。 |
 | `build.extraArgs.placeholder` | 可选参数 | 额外参数占位。 |
 | `build.selectedTargets` | 已选 {count} 个平台 | 多选平台计数。 |
@@ -279,9 +289,7 @@
 | `backend.release.clearConfirm.title` | 清空 bin 并构建？ | 每次发布构建前的确认标题。 |
 | `backend.release.clearConfirm.message` | 此操作会删除 {path} 中的现有构建产物，然后重新创建。 | 危险确认正文。 |
 | `backend.release.clearConfirm.confirm` | 清空 bin 并构建 | 危险确认按钮。 |
-| `backend.release.tagsUnsupported` | go-build-all 不支持 -tags，发布产物默认不包含这些构建标签。 | 已知限制提示条。 |
-| `backend.release.experimentalTags` | 实验性 GOFLAGS tags 注入 | 高级 Check，默认关闭。 |
-| `backend.release.experimentalHelp` | 此方式尚未验证，产物可能仍不包含指定 tags。 | 实验性选项帮助与风险。 |
+| `backend.release.tagsNative` | tags 会通过 --tags 参数传给 go-build-all，发布产物将包含这些构建标签。 | 发布 tags 输入框下的说明。 |
 | `backend.release.platforms` | 发布平台 | 发布平台分组。 |
 | `backend.release.parameters` | 发布参数 | 发布参数分组。 |
 | `backend.release.start` | 开始发布构建 | 发布构建主按钮。 |
@@ -552,6 +560,8 @@
 | --- | --- | --- |
 | `settings.general` | 常规 | 设置分组。 |
 | `settings.confirmOnExit` | 退出前确认 | 有活动任务时的退出确认偏好。 |
+| `settings.keepTerminalWindow` | 任务完成后保留终端窗口（按任意键关闭） | 设置页常规卡复选框。 |
+| `settings.keepTerminalWindow.help` | 关闭时任务结束即自动关闭窗口，不会留下等待按键的窗口。 | 设置页常规卡帮助提示。 |
 | `settings.recentProjectLimit` | 最近项目数量上限（个） | 最近项目列表容量，默认 10。 |
 | `settings.language` | 语言 | 顶部栏与设置字段。 |
 | `settings.theme` | 主题 | 顶部栏与设置字段。 |

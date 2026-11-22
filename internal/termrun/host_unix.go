@@ -20,7 +20,9 @@ func buildScriptContent(spec Spec, markerPath string) (content, fileName string,
 }
 
 // newHostCmd 探測可用的終端模擬器並建立啟動命令；找不到時回傳 ErrNoTerminal。
-func newHostCmd(scriptPath string) (*exec.Cmd, error) {
+//
+// keepOpen 決定終端參數是否加 --hold/-hold（true 時保窗；false 時腳本結束即關窗）。
+func newHostCmd(scriptPath string, keepOpen bool) (*exec.Cmd, error) {
 	tried := make([]string, 0, len(terminalCandidates))
 	for _, candidate := range terminalCandidates {
 		path, err := exec.LookPath(candidate.name)
@@ -28,7 +30,7 @@ func newHostCmd(scriptPath string) (*exec.Cmd, error) {
 			tried = append(tried, candidate.name)
 			continue
 		}
-		cmd := exec.Command(path, candidate.args(scriptPath)...)
+		cmd := exec.Command(path, candidate.args(scriptPath, keepOpen)...)
 		// 從無 LANG 的 SSH 會話啟動時，終端模擬器會繼承 POSIX/C locale，
 		// 視窗標題與輸出的中文變成 U+FFFD；若呼叫方未指定可用 locale，
 		// 為子進程補 LC_ALL=C.UTF-8（不覆蓋既有的非空 locale 設定）。

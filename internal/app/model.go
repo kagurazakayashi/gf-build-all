@@ -85,6 +85,27 @@ func (j JobInfo) Running() bool {
 	return j.State == JobRunning || j.State == JobStopping
 }
 
+// Transient 回報 Job 是否為「一次性、會自行結束」的任務。
+//
+// v2 的外部命令窗口任務分兩類：
+//   - 一次性任務（transient=true）：建置、安裝、腳本、子模組更新、部署等，
+//     開始後會自行結束，GUI 期間是在「等待該窗口完成」；
+//   - 常駐服務型任務（transient=false）：舊 API 啟動的後端服務（backend-run）、
+//     後端除錯（backend-debug）與前端 flutter run 除錯（frontend-debug），
+//     會一直維持執行中直到使用者停止。
+//
+// UI 的「忙碌提示條」與視窗標題「（執行中）」後綴只應反映前者：若把常駐
+// 任務算進忙碌，提示條會永遠顯示「正在執行」而無法收起。頂欄徽章與
+// 狀態列的「N 項執行中」仍使用 Running()，保留常駐任務的可見性。
+func (j JobInfo) Transient() bool {
+	switch j.Kind {
+	case kindBackendRun, kindBackendDebug, kindFrontendDebug:
+		return false
+	default:
+		return true
+	}
+}
+
 // JobLine 是 Job 的一行日誌。
 type JobLine struct {
 	// Seq 在 Job 內從 1 單調遞增，跨步驟共用。

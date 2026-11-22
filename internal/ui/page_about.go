@@ -35,11 +35,11 @@ import (
 //	}
 //
 // 版本號、Commit 與建置時間由 main.go 以 -ldflags -X 注入後經函式式選項傳入；
-// 未注入時版本顯示 requirements 規定的 1.0.0，Commit/建置時間顯示「未知」。
+// 未注入時版本顯示 requirements 規定的 1.1.0，Commit/建置時間顯示「未知」。
 // 所有文案取自 internal/i18n（鍵以 docs/ui-strings.md 為準）。
 
 // defaultAppVersion 是需求硬約束的版本號（未注入建置資訊時使用）。
-const defaultAppVersion = "1.0.0"
+const defaultAppVersion = "1.1.0"
 
 // aboutRepositoryURL 是本專案的首頁（模組路徑對應的 GitHub 倉庫）。
 const aboutRepositoryURL = "https://github.com/kagurazakayashi/gf-build-all"

@@ -31,11 +31,12 @@ func TestTermrunKindMapping(t *testing.T) {
 // TestTermrunSpecConversion 驗證規格轉換保留所有欄位。
 func TestTermrunSpecConversion(t *testing.T) {
 	spec := termSpec{
-		ID:      "job#w1",
-		Title:   "demo",
-		Kind:    termInteractive,
-		Timeout: 3 * time.Second,
-		LogDir:  "/tmp/logs",
+		ID:       "job#w1",
+		Title:    "demo",
+		Kind:     termInteractive,
+		Timeout:  3 * time.Second,
+		KeepOpen: true,
+		LogDir:   "/tmp/logs",
 		Commands: []termCommand{{
 			Title:    "step 1",
 			Dir:      "/tmp/work",
@@ -51,6 +52,9 @@ func TestTermrunSpecConversion(t *testing.T) {
 	}
 	if got.Timeout != spec.Timeout || got.LogDir != spec.LogDir {
 		t.Fatalf("Timeout/LogDir 不正確：%+v", got)
+	}
+	if !got.KeepOpen {
+		t.Fatalf("KeepOpen 未傳遞：%+v", got)
 	}
 	if len(got.Commands) != 1 {
 		t.Fatalf("命令數量不正確：%+v", got.Commands)

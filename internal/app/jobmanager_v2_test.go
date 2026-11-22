@@ -339,3 +339,56 @@ func TestServiceKindsAndShutdown(t *testing.T) {
 		t.Fatal("Shutdown 應呼叫 termRunner.Close")
 	}
 }
+
+// TestKeepTerminalWindowPreferenceWiring 驗證「任務完成後保留終端視窗」偏好：
+//   - 預設 false：窗口 spec 的 KeepOpen=false（腳本結束即關窗，不留按任意鍵窗口）；
+//   - 保存 true 後下一個窗口任務立即帶 KeepOpen=true（不滯留舊值）；
+//   - 再改回 false 後同樣立即生效。
+func TestKeepTerminalWindowPreferenceWiring(t *testing.T) {
+	fake := newFakeTermRunner()
+	a := newTestAppWithTerm(t, fake)
+
+	runPlan := func(title string) termSpec {
+		plan := &build.Plan{
+			Kind:  build.KindScript,
+			Title: title,
+			Steps: []build.Step{{Name: "go-env", Op: build.OpCmd,
+				Cmd: build.CmdSpec{Dir: os.TempDir(), Path: "go", Args: []string{"env", "GOVERSION"}}}},
+		}
+		before := len(fake.StartedSpecs())
+		jobID, err := a.jobs.StartPlan(plan)
+		if err != nil {
+			t.Fatalf("StartPlan 失敗：%v", err)
+		}
+		if info := waitJobState(t, a, jobID, 10*time.Second); info.State != JobDone {
+			t.Fatalf("Job 應成功：%+v", info)
+		}
+		specs := fake.StartedSpecs()
+		if len(specs) <= before {
+			t.Fatalf("未記錄到終端窗口 spec：before=%d got=%d", before, len(specs))
+		}
+		return specs[len(specs)-1]
+	}
+
+	if spec := runPlan("default-close"); spec.KeepOpen {
+		t.Fatalf("預設 KeepTerminalWindow=false 時 spec.KeepOpen 應為 false：%+v", spec)
+	}
+
+	prefs := a.Preferences()
+	prefs.KeepTerminalWindow = true
+	if res := a.SavePreferences(prefs); !res.OK {
+		t.Fatalf("SavePreferences 失敗：%+v", res.Err)
+	}
+	if spec := runPlan("keep-open"); !spec.KeepOpen {
+		t.Fatalf("偏好改為 true 後下一個任務應帶 KeepOpen=true：%+v", spec)
+	}
+
+	prefs = a.Preferences()
+	prefs.KeepTerminalWindow = false
+	if res := a.SavePreferences(prefs); !res.OK {
+		t.Fatalf("SavePreferences 失敗：%+v", res.Err)
+	}
+	if spec := runPlan("close-again"); spec.KeepOpen {
+		t.Fatalf("偏好改回 false 後下一個任務應帶 KeepOpen=false：%+v", spec)
+	}
+}

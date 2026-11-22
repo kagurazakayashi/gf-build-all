@@ -66,6 +66,7 @@ func toTermrunSpec(spec termSpec) termrun.Spec {
 		Commands: commands,
 		Kind:     toTermrunKind(spec.Kind),
 		Timeout:  spec.Timeout,
+		KeepOpen: spec.KeepOpen,
 		LogDir:   spec.LogDir,
 	}
 }

@@ -35,7 +35,7 @@ type entry struct {
 	cmd     *exec.Cmd
 	done    chan struct{}
 	started bool
-	live    bool // 視窗宿主進程仍在執行（包含已 finalize 但視窗仍開著的 pause 狀態）
+	live    bool // 視窗宿主進程仍在執行（含已完成但依 KeepOpen 保留視窗、等待使用者關窗的狀態）
 	stopped bool
 	force   bool
 	waitOK  bool // done 是否已關閉（避免重複 close）
@@ -116,7 +116,7 @@ func (m *Manager) Start(spec Spec) (Info, error) {
 	}
 	_ = os.Remove(markerPath)
 
-	hostCmd, cmdErr := newHostCmd(scriptPath)
+	hostCmd, cmdErr := newHostCmd(scriptPath, normalized.KeepOpen)
 	if cmdErr != nil {
 		m.mu.Unlock()
 		host.close()

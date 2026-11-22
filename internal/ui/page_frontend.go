@@ -210,7 +210,7 @@ func (p *frontendPage) build() {
 	if p.tabs != nil {
 		previousTab = p.tabs.SelectedIndex()
 	}
-	statusRow := container.NewHBox(p.statusBadge.Object(), p.statusLabel)
+	statusRow := container.NewHBox(vCenter(p.statusBadge.Object()), vCenter(p.statusLabel))
 	p.tabs = container.NewAppTabs(
 		container.NewTabItem(p.tr.t("frontend.build.tab"), p.buildBuildTab()),
 		container.NewTabItem(p.tr.t("frontend.debug.tab"), p.buildDebugTab()),
@@ -406,7 +406,7 @@ func (p *frontendPage) buildDebugTab() fyne.CanvasObject {
 	))
 
 	statusCard := widget.NewCard("", "", container.NewVBox(
-		container.NewHBox(p.debugBadge.Object(), p.debugInfo),
+		container.NewHBox(vCenter(p.debugBadge.Object()), vCenter(p.debugInfo)),
 		container.NewGridWrap(fyne.NewSize(200, 40),
 			p.debugButtons[0], p.debugButtons[1], p.debugButtons[2]),
 	))

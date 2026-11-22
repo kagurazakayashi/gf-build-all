@@ -71,10 +71,12 @@ func newTopBar(u *UI) *topBar {
 	t.about.Importance = widget.LowImportance
 
 	left := container.NewHBox(
-		t.appName,
+		// HBox 會把子物件拉滿高度；Label 需以 Center 包裝才能與同排按鈕
+		// 的文字共用同一條垂直中線（專案名／應用名偏高問題）。
+		vCenter(t.appName),
 		widget.NewSeparator(),
 		t.project,
-		t.nameBox,
+		vCenter(t.nameBox),
 		t.recent,
 	)
 	right := container.NewHBox(

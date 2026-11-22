@@ -210,7 +210,8 @@ func TestServiceExitRefreshesState(t *testing.T) {
 	}
 }
 
-// TestStopAllDebugKeepsBuildOutputWindow 驗證一鍵停止只停運行服務，保留構建輸出窗口。
+// TestStopAllDebugKeepsBuildOutputWindow 驗證一鍵停止只停運行服務，不去關閉
+// 已完成的構建窗口（其收尾由 KeepTerminalWindow 偏好決定）。
 func TestStopAllDebugKeepsBuildOutputWindow(t *testing.T) {
 	fake := newFakeTermRunner()
 	a := newTestAppWithTerm(t, fake)
@@ -226,7 +227,7 @@ func TestStopAllDebugKeepsBuildOutputWindow(t *testing.T) {
 		t.Skip("環境沒有 flutter，跳過一鍵停止窗口保留測試")
 	}
 
-	// 先跑一個「完成的構建」（一次性窗口立即成功，模擬 termrun pause 保窗）。
+	// 先跑一個「完成的構建」（一次性窗口立即成功）。
 	buildPlan := &build.Plan{
 		Kind:  build.KindBackendQuick,
 		Title: "kept-build-window",
@@ -247,6 +248,10 @@ func TestStopAllDebugKeepsBuildOutputWindow(t *testing.T) {
 	buildSpecs := fake.StartedSpecs()
 	if len(buildSpecs) != 1 {
 		t.Fatalf("構建窗口數不正確：%d", len(buildSpecs))
+	}
+	// 預設偏好不保留窗口：構建完成後窗口腳本直接結束（不再 pause 等待按鍵）。
+	if buildSpecs[0].KeepOpen {
+		t.Fatalf("預設應為 KeepOpen=false（完成即關窗）：%+v", buildSpecs[0])
 	}
 	buildWindowID := buildSpecs[0].ID
 
@@ -277,7 +282,7 @@ func TestStopAllDebugKeepsBuildOutputWindow(t *testing.T) {
 	if len(stopped) < 2 {
 		t.Fatalf("應停止後端與前端兩個運行窗口：%v", stopped)
 	}
-	// 構建 Job 仍保留為 done（輸出窗口 pause 保留供查看）。
+	// 構建 Job 仍保留為 done（一鍵停止只動運行服務，不改已完成 Job 的狀態）。
 	kept, ok := a.jobs.Job(buildJobID)
 	if !ok || kept.State != JobDone {
 		t.Fatalf("構建 Job 應保留為 done：%+v", kept)

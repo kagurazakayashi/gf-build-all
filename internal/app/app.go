@@ -43,6 +43,10 @@ type Options struct {
 type Preferences struct {
 	// ConfirmOnExit 表示有活動任務時退出前確認。
 	ConfirmOnExit bool `json:"confirmOnExit"`
+	// KeepTerminalWindow 表示任務完成後保留外部終端視窗等待使用者關閉。
+	// false（預設）時腳本結束即自動關閉視窗，不留「按任意鍵」窗口；
+	// true 時維持舊行為（Windows pause、Unix read/--hold）。
+	KeepTerminalWindow bool `json:"keepTerminalWindow"`
 	// RecentLimit 是最近專案數量上限。
 	RecentLimit int `json:"recentLimit"`
 	// TabLimit 是控制台進程標籤上限。
@@ -62,12 +66,13 @@ type Preferences struct {
 // defaultPreferences 回傳偏好預設值。
 func defaultPreferences() Preferences {
 	return Preferences{
-		ConfirmOnExit:     true,
-		RecentLimit:       config.DefaultRecentProjects,
-		TabLimit:          8,
-		SuccessLogKeep:    50,
-		DefaultSoftWrap:   false,
-		DefaultAutoScroll: true,
+		ConfirmOnExit:      true,
+		KeepTerminalWindow: false,
+		RecentLimit:        config.DefaultRecentProjects,
+		TabLimit:           8,
+		SuccessLogKeep:     50,
+		DefaultSoftWrap:    false,
+		DefaultAutoScroll:  true,
 	}
 }
 
@@ -221,6 +226,7 @@ func New(opts Options) (*App, error) {
 		RingSize:    cfg.Limits.LogLines,
 		OnDone:      a.onJobDone,
 		ExtraEnv:    a.extraEnvEntries,
+		KeepOpen:    func() bool { return a.Preferences().KeepTerminalWindow },
 	})
 
 	a.applyConfigExtras(cfg)

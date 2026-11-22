@@ -50,8 +50,13 @@ func TestOptionsStorePreferences(t *testing.T) {
 	if prefs.RecentLimit != 10 || !prefs.ConfirmOnExit || !prefs.DefaultAutoScroll {
 		t.Fatalf("預設偏好不正確：%+v", prefs)
 	}
+	// 保留終端視窗預設關閉（任務完成即關窗，不留按任意鍵窗口）。
+	if prefs.KeepTerminalWindow {
+		t.Fatalf("預設 KeepTerminalWindow 應為 false：%+v", prefs)
+	}
 
 	prefs.RecentLimit = 20
+	prefs.KeepTerminalWindow = true
 	prefs.ExtraPath = []string{"/opt/bin"}
 	prefs.ExtraEnv = []string{"PORT=8080"}
 	if err := store.PutPreferences(prefs); err != nil {
@@ -60,7 +65,10 @@ func TestOptionsStorePreferences(t *testing.T) {
 
 	reloaded := newOptionsStore(path)
 	got := reloaded.preferences()
-	if got.RecentLimit != 20 || len(got.ExtraPath) != 1 || got.ExtraPath[0] != "/opt/bin" {
+	if got.RecentLimit != 20 || !got.KeepTerminalWindow {
+		t.Fatalf("重新載入偏好不正確：%+v", got)
+	}
+	if len(got.ExtraPath) != 1 || got.ExtraPath[0] != "/opt/bin" {
 		t.Fatalf("重新載入偏好不正確：%+v", got)
 	}
 	if len(got.ExtraEnv) != 1 || got.ExtraEnv[0] != "PORT=8080" {

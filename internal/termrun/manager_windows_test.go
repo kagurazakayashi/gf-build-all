@@ -337,6 +337,47 @@ func TestManagerStartValidation(t *testing.T) {
 	}
 }
 
+// TestManagerKeepOpenScripts 驗證 Spec.KeepOpen 傳達到包裝腳本：
+// false（預設）不寫 pause、視窗完成即關；true 維持 Press any key + pause>nul。
+func TestManagerKeepOpenScripts(t *testing.T) {
+	manager, logDir := newTestManager(t, Options{KeepScripts: true})
+	cases := []struct {
+		name     string
+		keepOpen bool
+	}{
+		{"關閉視窗", false},
+		{"保留視窗", true},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			spec := Spec{
+				ID:       "keep-open-" + fmt.Sprintf("%v", tc.keepOpen),
+				KeepOpen: tc.keepOpen,
+				Commands: []Command{exitCommand("步驟一", 0, false)},
+				LogDir:   logDir,
+			}
+			info, err := manager.Start(spec)
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			content, readErr := os.ReadFile(info.ScriptPath)
+			if readErr != nil {
+				t.Fatalf("讀取腳本失敗：%v", readErr)
+			}
+			script := string(content)
+			hasPause := strings.Contains(script, "pause>nul")
+			if tc.keepOpen && !hasPause {
+				t.Fatalf("KeepOpen=true 腳本應含 pause>nul：\n%s", script)
+			}
+			if !tc.keepOpen && hasPause {
+				t.Fatalf("KeepOpen=false 腳本不應含 pause>nul：\n%s", script)
+			}
+			waitResult(t, manager, spec.ID)
+		})
+	}
+}
+
 // TestManagerConcurrentStress 以多任務併發 Start/Wait/Info/List/Stop 驗證競態安全。
 func TestManagerConcurrentStress(t *testing.T) {
 	manager, logDir := newTestManager(t, Options{MarkerPoll: 20 * time.Millisecond})

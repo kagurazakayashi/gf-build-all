@@ -24,18 +24,18 @@ type BackendOptions struct {
 	L10n bool `json:"l10n,omitempty"`
 	// CGO 對應 go-build-all 的 cgo 開關。
 	CGO bool `json:"cgo,omitempty"`
+	// Trimpath 對應 go-build-all 的 trimpath 開關（傳 -trimpath）。
+	Trimpath bool `json:"trimpath,omitempty"`
 	// Version 是版本覆寫（空表示不覆寫）。
 	Version string `json:"version,omitempty"`
 	// Name 是輸出名覆寫（空表示不覆寫）。
 	Name string `json:"name,omitempty"`
-	// Tags 是發布構建的 tags（go-build-all 原生不支援，僅實驗性注入）。
+	// Tags 是發佈構建的 tags（以 go-build-all 原生的 --tags 參數傳遞）。
 	Tags string `json:"tags,omitempty"`
 	// QuickTags 是快速構建的 tags（預設取自 run.bat 慣例）。
 	QuickTags string `json:"quickTags,omitempty"`
 	// Debug 是快速構建的除錯優化開關（-gcflags=all=-N -l）。
 	Debug bool `json:"debug,omitempty"`
-	// InjectTags 是實驗性 GOFLAGS tags 注入開關。
-	InjectTags bool `json:"injectTags,omitempty"`
 	// OutputName 是快速構建的 exe 名覆寫（空表示自動）。
 	OutputName string `json:"outputName,omitempty"`
 }

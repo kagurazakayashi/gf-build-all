@@ -20,8 +20,11 @@ import (
 //	<cd /d "工作目錄">（若有）
 //	<set "K=V">（若 Env）
 //	<命令> <引用後的參數>
-//	失敗：非 Optional → 記錄並跳至結尾；Optional → 警告後繼續
-//	結尾寫 <marker>.done.json，之後 echo. + Press any key + pause>nul 保留視窗
+//
+// 失敗時：非 Optional → 記錄並跳至結尾；Optional → 警告後繼續。
+// 結尾先寫 <marker>.done.json（Manager 據此判定完成，與視窗是否保留無關）；
+// spec.KeepOpen=true 時再 echo. + Press any key + pause>nul 保留視窗，
+// false（預設）時腳本直接結束、視窗自動關閉。
 func buildWindowsScript(spec Spec, markerPath string) (string, error) {
 	if len(spec.Commands) == 0 {
 		return "", fmt.Errorf("%w：Commands 不可為空", ErrInvalidSpec)
@@ -109,9 +112,11 @@ func buildWindowsScript(spec Spec, markerPath string) (string, error) {
 	b.WriteString(":gf_ok_all\r\n")
 	b.WriteString("echo {\"ok\":true,\"exitCode\":0,\"failedStep\":0,\"endedAt\":\"\"} > " + markerQuoted + "\r\n")
 	b.WriteString(":gf_close\r\n")
-	b.WriteString("echo.\r\n")
-	b.WriteString("echo Press any key to close this window...\r\n")
-	b.WriteString("pause>nul\r\n")
+	if spec.KeepOpen {
+		b.WriteString("echo.\r\n")
+		b.WriteString("echo Press any key to close this window...\r\n")
+		b.WriteString("pause>nul\r\n")
+	}
 	return b.String(), nil
 }
 

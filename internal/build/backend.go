@@ -48,20 +48,24 @@ type BackendReleaseOptions struct {
 	L10n *bool
 	// Cgo 是否強制所有平台啟用 CGO。
 	Cgo *bool
+	// Trimpath 是否傳 -trimpath 給 go build；nil 視同 false（仍會顯式傳
+	// `--trimpath=false` 覆蓋 build.ini，保持 GUI 表單為唯一權威來源）。
+	Trimpath *bool
 	// Version 是應用版本號；空表示不傳。
 	Version string
 	// Name 是輸出名稱；空表示不傳。
 	Name string
-	// Tags 是標籤清單；只有 InjectTags 為 true 時才會注入。
+	// Tags 是發佈建置的建置標籤；以 go-build-all 原生的 --tags 參數傳遞。
 	Tags []string
-	// InjectTags 為 true 時以 GOFLAGS 注入 -tags（實驗性，預設 false）。
-	InjectTags bool
 	// ExtraArgs 是追加到 go run 的參數。
 	ExtraArgs []string
 }
 
 // targetPattern 是合法的 GOOS/GOARCH 目標模式字元集合。
 var targetPattern = regexp.MustCompile(`^[A-Za-z0-9_.*\-]+(/[A-Za-z0-9_.*\-]+)*$`)
+
+// tagPattern 是合法的建置標籤字元集合（對齊 Go 建置標籤的命名慣例）。
+var tagPattern = regexp.MustCompile(`^[A-Za-z0-9_.]+$`)
 
 // BackendQuick 建構後端快速建置計畫。
 //
@@ -172,10 +176,14 @@ func QuickBuildArgs(o BackendQuickOptions, exePath string) []string {
 //
 //	go run . --config <repo>/build.ini --project-dir <repo>
 //	  [--target windows/amd64,linux/*] [--jobs 0] [--analyze on] [--l10n off]
-//	  [--cgo off] [--appver 3.9.0] [--name tongdy-backend-single]
+//	  [--cgo off] [--trimpath=false] [--appver 3.9.0]
+//	  [--name tongdy-backend-single] [--tags mqtt,alert_advanced]
 //
-// 前置條件：go-build-all 子模組已初始化（含 go.mod）。建置工具會先刪除
-// 專案 bin/ 目錄，因此 Plan.Warnings 一律包含提示。
+// 建置標籤一律以原生的 --tags 參數傳遞（空值也傳 `--tags=`，覆蓋 build.ini
+// 的 [build] tags，確保 GUI 表單是唯一權威來源）；trimpath 同樣恆定以
+// `--trimpath=true|false` 顯式覆蓋 build.ini 的 [build] trimpath。前置條件：
+// go-build-all 子模組已初始化（含 go.mod）。建置工具會先刪除專案 bin/ 目錄，
+// 因此 Plan.Warnings 一律包含提示。
 func BackendRelease(p *project.Project, o BackendReleaseOptions) (*Plan, error) {
 	projectRoot, err := mustProject(p)
 	if err != nil {
@@ -197,15 +205,14 @@ func BackendRelease(p *project.Project, o BackendReleaseOptions) (*Plan, error) 
 	if err != nil {
 		return nil, err
 	}
+	tags, err := normalizeTags(o.Tags)
+	if err != nil {
+		return nil, err
+	}
 	opts := o
 	opts.Root = root
 	opts.Targets = targets
-	opts.Tags = dedupeTags(o.Tags)
-
-	env := make([]string, 0, 1)
-	if opts.InjectTags && len(opts.Tags) > 0 {
-		env = append(env, goflagsEnv(opts.Tags)...)
-	}
+	opts.Tags = tags
 
 	plan := &Plan{
 		Kind:        KindBackendRelease,
@@ -216,22 +223,12 @@ func BackendRelease(p *project.Project, o BackendReleaseOptions) (*Plan, error) 
 				Dir:  goBuildAllDir,
 				Path: "go",
 				Args: ReleaseBuildArgs(opts, p.Backend.BuildINI, root),
-				Env:  env,
 				Kind: CmdOneShot,
 			}),
 		},
 	}
 	plan.Warnings = append(plan.Warnings,
 		"go-build-all 會先刪除專案的 bin/ 目錄，執行前請確認")
-	if len(opts.Tags) > 0 && !opts.InjectTags {
-		plan.Warnings = append(plan.Warnings, fmt.Sprintf(
-			"go-build-all 不支援 tags，發佈產物不含這些標籤；如需注入請啟用實驗性開關（%s）",
-			strings.Join(opts.Tags, ",")))
-	}
-	if opts.InjectTags && len(opts.Tags) > 0 {
-		plan.Warnings = append(plan.Warnings,
-			"已啟用實驗性 tags 注入（GOFLAGS），效果尚未經完整驗證，失敗不應阻塞其他建置")
-	}
 	return plan, nil
 }
 
@@ -239,6 +236,14 @@ func BackendRelease(p *project.Project, o BackendReleaseOptions) (*Plan, error) 
 //
 // 全部使用 --flag=value 形式：避免負數（--jobs=-1）與 flag 套件的
 // 「-flag value」解析歧義；flag 套件同時接受單/雙破折號。
+//
+// --tags 恆定出現（即使是 `--tags=`）：go-build-all 會以命令列值覆寫
+// build.ini 的 [build] tags，空值代表「本次不要任何標籤」，確保 GUI 表單
+// 的內容（包含清空）是唯一權威來源。
+//
+// --trimpath 同樣恆定出現（`--trimpath=true|false`，指標為 nil 時按 false）：
+// go-build-all 以 flag.Visit 判定「明確指定」，因此一定寫入 = 值的形式，
+// 才能顯式覆蓋 build.ini 的 [build] trimpath。
 func ReleaseBuildArgs(o BackendReleaseOptions, iniPath, projectDir string) []string {
 	args := []string{"run", "."}
 	if path := strings.TrimSpace(iniPath); path != "" {
@@ -262,12 +267,18 @@ func ReleaseBuildArgs(o BackendReleaseOptions, iniPath, projectDir string) []str
 	if o.Cgo != nil {
 		args = append(args, "--cgo="+onOff(*o.Cgo))
 	}
+	trimpath := false
+	if o.Trimpath != nil {
+		trimpath = *o.Trimpath
+	}
+	args = append(args, "--trimpath="+strconv.FormatBool(trimpath))
 	if version := strings.TrimSpace(o.Version); version != "" {
 		args = append(args, "--appver="+version)
 	}
 	if name := strings.TrimSpace(o.Name); name != "" {
 		args = append(args, "--name="+name)
 	}
+	args = append(args, "--tags="+strings.Join(dedupeTags(o.Tags), ","))
 	args = append(args, o.ExtraArgs...)
 	return args
 }
@@ -306,15 +317,20 @@ func normalizeTargets(raw string) (string, error) {
 	return strings.Join(patterns, ","), nil
 }
 
-// goflagsEnv 產生注入 -tags 的 GOFLAGS 環境變數。
+// normalizeTags 去除空白與重複後驗證建置標籤清單。
 //
-// 會保留使用者既有的 GOFLAGS，只在其後追加 "-tags=<csv>"，不覆蓋原值。
-func goflagsEnv(tags []string) []string {
-	suffix := "-tags=" + strings.Join(tags, ",")
-	if existing := strings.TrimSpace(os.Getenv("GOFLAGS")); existing != "" {
-		return []string{"GOFLAGS=" + existing + " " + suffix}
+// Go 建置標籤只允許英文字母、數字、底線與點；不合法時回傳 ErrInvalidOption，
+// 避免把有問題的字串原樣傳給 go-build-all 的子行程。空清單合法（發佈建置
+// 仍會輸出 `--tags=` 以覆蓋 build.ini）。
+func normalizeTags(tags []string) ([]string, error) {
+	result := dedupeTags(tags)
+	for _, tag := range result {
+		if !tagPattern.MatchString(tag) {
+			return nil, fmt.Errorf("%w：建置標籤含有非法字元 %q（僅允許英文字母、數字、底線與點）",
+				ErrInvalidOption, tag)
+		}
 	}
-	return []string{"GOFLAGS=" + suffix}
+	return result, nil
 }
 
 // dedupeTags 去除空白、空項目與重複標籤，保留第一次出現的順序。

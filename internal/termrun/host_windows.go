@@ -37,7 +37,10 @@ func buildScriptContent(spec Spec, markerPath string) (content, fileName string,
 //     「使用者提前關窗」的判定訊號。
 //
 // 子進程會繼承外層 cmd 的 Job Object，停止時整樹回收。
-func newHostCmd(scriptPath string) (*exec.Cmd, error) {
+//
+// keepOpen 在 Windows 上由包裝腳本自身處理（Spec.KeepOpen 決定是否 pause），
+// 外層啟動方式與之無關；參數保留是為了與 Unix 實作/Manager 呼叫端簽名一致。
+func newHostCmd(scriptPath string, keepOpen bool) (*exec.Cmd, error) {
 	comspec := os.Getenv("ComSpec")
 	if comspec == "" {
 		comspec = "cmd.exe"

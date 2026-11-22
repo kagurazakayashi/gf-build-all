@@ -7,8 +7,10 @@
 //     xfce4-terminal / gnome-terminal / konsole / xterm）開啟視窗；
 //   - 腳本逐步輸出 `[gf] step i/N: <標題>` 與命令本身，結束時輸出 marker JSON 檔
 //     （ok / exitCode / failedStep / endedAt），Manager 以輪詢 marker 判定完成；
-//   - 視窗在完成後保持開啟（Windows 以 pause、Unix 以 read 或終端 --hold），
-//     因此輸出不會一閃而過；使用者關閉視窗前 Manager 已完成判定；
+//   - 完成後的視窗行為由 Spec.KeepOpen 決定：true 時維持舊行為（Windows 以 pause、
+//     Unix 以 read 或終端 --hold 等待按鍵/關窗，輸出不會一閃而過）；false（預設）
+//     時腳本直接結束、視窗自動關閉，不留「按任意鍵」窗口。不論哪種模式，使用者
+//     關閉視窗前 Manager 都已能判定完成（marker 先寫入，再決定是否等待）；
 //   - 停止時回收整棵進程樹（Windows Job Object + taskkill /T /F 兜底；
 //     Unix 對進程組 SIGTERM → SIGKILL）。
 //
@@ -77,6 +79,11 @@ type Spec struct {
 	Kind Kind
 	// Timeout 是整體逾時；0 表示不設限。逾時會終止整棵進程樹。
 	Timeout time.Duration
+	// KeepOpen 為 true 時，命令/腳本結束後保留終端視窗並等待使用者關閉
+	// （Windows 腳本輸出 Press any key + pause>nul，Unix 腳本以 read 等待、
+	// 終端模擬器另加 --hold/-hold）；false（預設）時腳本結束即讓視窗自動關閉，
+	// 不留下任何「按任意鍵」視窗。
+	KeepOpen bool
 	// LogDir 是腳本與 marker 的根目錄；實際檔案位於 <LogDir>/term/。
 	// 空字串時使用系統暫存目錄下的 gf-build-all-term。
 	LogDir string

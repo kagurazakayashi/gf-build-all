@@ -7,7 +7,10 @@ import (
 	"testing"
 )
 
-// TestBuildWindowsScript 驗證 .cmd 腳本內容結構（步驟順序、引用、失敗處理、pause）。
+// TestBuildWindowsScript 驗證 .cmd 腳本內容結構（步驟順序、引用、失敗處理）。
+//
+// 預設 Spec.KeepOpen=false：腳本寫完 marker 即結束、視窗自動關閉，
+// 因此不得出現 Press any key / pause。
 func TestBuildWindowsScript(t *testing.T) {
 	marker := `C:\tmp\term\job.done.json`
 	spec := Spec{
@@ -52,14 +55,52 @@ func TestBuildWindowsScript(t *testing.T) {
 		`"ok":false`,
 		`"ok":true`,
 		marker,
-		"echo.",
-		"Press any key to close this window...",
-		"pause>nul",
 	}
 	for _, fragment := range required {
 		if !strings.Contains(script, fragment) {
 			t.Fatalf("腳本缺少片段 %q\n---腳本---\n%s", fragment, script)
 		}
+	}
+	if strings.Contains(script, "pause>nul") || strings.Contains(script, "Press any key") {
+		t.Fatalf("KeepOpen=false 時腳本不應保留視窗（不得含 pause/Press any key）\n---腳本---\n%s", script)
+	}
+	if !strings.Contains(script, "\r\n") {
+		t.Fatal("腳本應使用 CRLF 換行")
+	}
+	if strings.Contains(strings.ReplaceAll(script, "\r\n", ""), "\n") {
+		t.Fatal("腳本不應含裸 LF 換行")
+	}
+}
+
+// TestBuildWindowsScriptKeepOpen 驗證 KeepOpen=true 時維持舊行為：
+// 寫完 marker 後輸出 Press any key 並以 pause>nul 等待，視窗保留。
+func TestBuildWindowsScriptKeepOpen(t *testing.T) {
+	marker := `C:\tmp\term\keep.done.json`
+	spec := Spec{
+		ID:       "keep",
+		Title:    "保留視窗",
+		KeepOpen: true,
+		Commands: []Command{{Title: "步驟一", Path: "cmd.exe", Args: []string{"/d", "/c", "exit 0"}}},
+	}
+	script, err := buildWindowsScript(spec, marker)
+	if err != nil {
+		t.Fatalf("buildWindowsScript: %v", err)
+	}
+	for _, fragment := range []string{
+		"echo.",
+		"Press any key to close this window...",
+		"pause>nul",
+		marker,
+	} {
+		if !strings.Contains(script, fragment) {
+			t.Fatalf("KeepOpen=true 腳本缺少片段 %q\n---腳本---\n%s", fragment, script)
+		}
+	}
+	// 順序約束：先寫 marker（Manager 才能判定完成），再等待按鍵。
+	markerAt := strings.Index(script, marker)
+	pauseAt := strings.Index(script, "pause>nul")
+	if markerAt < 0 || pauseAt < 0 || markerAt > pauseAt {
+		t.Fatalf("marker 必須在 pause 之前寫入：marker=%d pause=%d", markerAt, pauseAt)
 	}
 	if !strings.Contains(script, "\r\n") {
 		t.Fatal("腳本應使用 CRLF 換行")

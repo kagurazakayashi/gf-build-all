@@ -19,7 +19,7 @@ import (
 //	┌──────────────────────────────────────────────┐
 //	│ 頂部欄 56dp                                   │
 //	├────────┬─────────────────────────────────────┤
-//	│ 導覽   │ 資訊條 / 頁面內容                     │
+//	│ 導覽   │ 忙碌提示條 / 資訊條 / 頁面內容       │
 //	│ 184dp  │                                     │
 //	├────────┴─────────────────────────────────────┤
 //	│ 狀態列 28dp                                   │
@@ -29,6 +29,7 @@ type shell struct {
 
 	root    fyne.CanvasObject
 	top     *topBar
+	busy    *busyBar
 	infoBar *InfoBar
 	nav     *navigation
 	status  *statusBar
@@ -111,6 +112,7 @@ func callPageOnHide(obj fyne.CanvasObject) {
 func newShell(u *UI) *shell {
 	s := &shell{u: u, current: -1}
 	s.infoBar = newInfoBar(u.palette)
+	s.busy = newBusyBar(u)
 	s.status = newStatusBar(u)
 	s.top = newTopBar(u)
 	s.top.onNavigate = func(key string) { s.selectByKey(key) }
@@ -134,7 +136,10 @@ func newShell(u *UI) *shell {
 		}
 	}
 
-	contentArea := container.NewBorder(s.infoBar.Object(), nil, nil, nil, s.stack)
+	// 忙碌提示條緊貼頂部欄下方、資訊條之上：兩者各自是隱藏時不佔空間的
+	// Border top，因此平常版面與只有資訊條時完全一致。
+	pageArea := container.NewBorder(s.infoBar.Object(), nil, nil, nil, s.stack)
+	contentArea := container.NewBorder(s.busy.Object(), nil, nil, nil, pageArea)
 	s.root = container.NewBorder(
 		s.top.Object(),
 		s.status.Object(),
@@ -273,6 +278,10 @@ func (s *shell) applyResponsive() {
 func (s *shell) applySnapshot(snap app.Snapshot) {
 	s.top.applySnapshot(snap)
 	s.status.applySnapshot(snap)
+	// 忙碌提示條顯示/隱藏會改變 contentArea 的可用高度，需強制重新排版。
+	if s.busy.applySnapshot(snap) {
+		s.relayout()
+	}
 	if s.current >= 0 {
 		slot := s.pages[s.current]
 		if slot.created {
@@ -317,6 +326,7 @@ func (s *shell) applyLang() {
 	s.nav.applyLang(titles)
 	s.top.applyLang()
 	s.status.applyLang()
+	s.busy.applySnapshot(s.u.snapshot())
 	s.infoBar.RefreshColors()
 	s.relayout()
 }
@@ -326,6 +336,7 @@ func (s *shell) refreshColors() {
 	s.nav.refreshColors()
 	s.top.refreshColors()
 	s.status.refreshColors()
+	s.busy.RefreshColors()
 	s.infoBar.RefreshColors()
 }
 
@@ -401,9 +412,11 @@ func newNavItem(u *UI, title string, onSelect func(int), index int) *navItem {
 	it.bar = canvas.NewRectangle(color.Transparent)
 	it.bar.SetMinSize(fyne.NewSize(3, NavItemHeight))
 	it.icon = widget.NewIcon(theme.HomeIcon())
-	// 建立當下即帶文字，並以固定最小寬度包裝（原因見 navLabelMinWidth）。
+	// 建立當下即帶文字，並以固定最小寬度包裝（原因見 navLabelMinWidth）；
+	// 文字需垂直置中：HBox 會把 labelBox 拉滿 40dp 列高，未包 Center 的話
+	// 文字會貼在列頂端。
 	it.label = widget.NewLabel(title)
-	it.labelBox = newMinSizeBox(it.label, navLabelMinWidth, 0)
+	it.labelBox = newMinSizeBox(vCenter(it.label), navLabelMinWidth, 0)
 
 	inner := container.NewHBox(
 		it.bar,

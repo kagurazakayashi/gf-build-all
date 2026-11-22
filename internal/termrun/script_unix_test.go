@@ -8,6 +8,8 @@ import (
 )
 
 // TestBuildUnixScript 驗證 POSIX 腳本結構（編譯驗證用；本機 Windows 不執行）。
+//
+// 預設 Spec.KeepOpen=false：腳本寫完 marker 即結束，不得有 Press Enter / read。
 func TestBuildUnixScript(t *testing.T) {
 	marker := "/tmp/term/job.done.json"
 	spec := Spec{
@@ -45,12 +47,46 @@ func TestBuildUnixScript(t *testing.T) {
 		"\"ok\":false",
 		"\"ok\":true",
 		marker,
-		"Press Enter to close this window...",
-		"read -r _gf_keep_window",
 	} {
 		if !strings.Contains(script, fragment) {
 			t.Fatalf("Unix 腳本缺少片段 %q\n---腳本---\n%s", fragment, script)
 		}
+	}
+	for _, absent := range []string{"Press Enter", "read -r _gf_keep_window"} {
+		if strings.Contains(script, absent) {
+			t.Fatalf("KeepOpen=false 時腳本不應保留視窗（不應含 %q）\n---腳本---\n%s", absent, script)
+		}
+	}
+}
+
+// TestBuildUnixScriptKeepOpen 驗證 KeepOpen=true 時維持舊行為：寫完 marker
+// 後輸出 Press Enter 並以 read 等待，視窗保留。
+func TestBuildUnixScriptKeepOpen(t *testing.T) {
+	marker := "/tmp/term/keep.done.json"
+	spec := Spec{
+		ID:       "keep",
+		Title:    "保留視窗",
+		KeepOpen: true,
+		Commands: []Command{{Title: "步驟一", Path: "sh", Args: []string{"-c", "exit 0"}}},
+	}
+	script, err := buildUnixScript(spec, marker)
+	if err != nil {
+		t.Fatalf("buildUnixScript: %v", err)
+	}
+	for _, fragment := range []string{
+		"Press Enter to close this window...",
+		"read -r _gf_keep_window",
+		marker,
+	} {
+		if !strings.Contains(script, fragment) {
+			t.Fatalf("KeepOpen=true 腳本缺少片段 %q\n---腳本---\n%s", fragment, script)
+		}
+	}
+	// 順序約束：先寫 marker（Manager 才能判定完成），再等待 Enter。
+	markerAt := strings.Index(script, "keep.done.json")
+	readAt := strings.Index(script, "read -r _gf_keep_window")
+	if markerAt < 0 || readAt < 0 || markerAt > readAt {
+		t.Fatalf("marker 必須在 read 之前寫入：marker=%d read=%d", markerAt, readAt)
 	}
 }
 

@@ -143,7 +143,7 @@ func New(a AppHost, pages []PageFactory, opts ...Option) (*UI, error) {
 		lang:         i18n.ParseLang(snap.Lang),
 		themeMode:    resolveInitialThemeMode(snap.Theme, a),
 		pages:        pages,
-		version:      "1.0.0",
+		version:      "1.1.0",
 		stop:         make(chan struct{}),
 		initialWidth: config.DefaultWindowWidth,
 		snap:         snap,
@@ -163,6 +163,14 @@ func New(a AppHost, pages []PageFactory, opts ...Option) (*UI, error) {
 	u.window = u.fyneApp.NewWindow(u.windowTitle())
 	u.window.SetIcon(icon)
 	u.window.SetPadded(false)
+
+	// Fyne 2.8.3 內建翻譯包缺少 widget.Select 預設佔位符 "(Select one)" 的鍵，
+	// 建立 Select 時會經 lang.L 產生「Translation failure」的 stderr 錯誤日誌。
+	// 在建立任何 Select（外殼頂欄／操作面板）之前補上四語翻譯；失敗只記錄、
+	// 不阻塞啟動。若日後升級 Fyne 後上游已包含該鍵，可移除本註冊。
+	if err := registerFynePlaceholderTranslations(); err != nil {
+		fyne.LogError("註冊 Fyne 佔位符翻譯失敗", err)
+	}
 
 	u.shell = newShell(u)
 	u.window.SetContent(u.shell.root)
@@ -390,6 +398,9 @@ func (u *UI) showResultError(res app.Result) {
 }
 
 // windowTitle 依目前語言與專案計算視窗標題。
+//
+// 有任務進行中（含 BuildBusy 準備期）時追加「（執行中）」後綴，讓主視窗在
+// 工作列/標題列也能看出忙碌狀態；任務結束後回復原標題。
 func (u *UI) windowTitle() string {
 	snap := u.snapshot()
 	projectName := ""
@@ -399,13 +410,19 @@ func (u *UI) windowTitle() string {
 			projectName = snap.Project.Root
 		}
 	}
+	title := ""
 	if projectName == "" {
-		return u.tr("app.windowTitle.noProject")
+		title = u.tr("app.windowTitle.noProject")
+	} else {
+		title = u.tr("app.windowTitle.withProject", "projectName", projectName)
 	}
-	return u.tr("app.windowTitle.withProject", "projectName", projectName)
+	if busyInfoFromSnapshot(snap).Busy {
+		return u.tr("app.windowTitle.busy", "title", title)
+	}
+	return title
 }
 
-// loop 是外殼的定時器：500ms 更新狀態列、服務狀態與窄窗判斷。
+// loop 是外殼的定時器：500ms 更新狀態列、忙碌提示條、服務狀態與窄窗判斷。
 //
 // v2 沒有內建控制台，因此不再有 50ms 的日誌輪詢；需要即時狀態的頁面
 // （如操作面板的快捷控制）自行用短週期刷新，見 page_dashboard.go。
@@ -422,6 +439,15 @@ func (u *UI) loop() {
 					return
 				}
 				u.shell.applyResponsive()
+				// 忙碌提示條的 elapsed 每秒變動；可見性改變時需重排 contentArea。
+				if u.shell.busy.refresh() {
+					u.shell.relayout()
+				}
+				if u.window != nil {
+					if title := u.windowTitle(); u.window.Title() != title {
+						u.window.SetTitle(title)
+					}
+				}
 				u.shell.status.refreshDurations()
 				callPageRefresh(u.shell.currentPageOwner())
 			})

@@ -493,6 +493,54 @@ func placeholderIcon() fyne.Resource {
 	return fyne.NewStaticResource("icon.png", buf.Bytes())
 }
 
+// vCenterLayout 把子物件垂直置中，並沿用父容器給的寬度。
+//
+// Fyne 的 HBox/Border 會把子物件拉滿整行高度，而 Label/Badge 等控件在自身
+// 高度內是頂部對齊（Button 的文字則在按鈕高度內置中），同一行混排時文字會
+// 高低不一。Center 版面雖能置中，但會把子物件縮成 MinSize 並水平置中；對
+// 有固定最小寬度的容器（狀態列 minSizeBox、導覽 labelBox）會造成文字水平
+// 位移。本版面只調整垂直方向：寬度沿用父容器、高度取子物件 MinSize、上下
+// 留白平均分配，因此既不改變橫向排版，也不影響最小尺寸。
+type vCenterLayout struct{}
+
+// MinSize 回傳子物件最小尺寸的聯集（與 Center 版面一致）。
+func (vCenterLayout) MinSize(objs []fyne.CanvasObject) fyne.Size {
+	size := fyne.NewSize(0, 0)
+	for _, obj := range objs {
+		if !obj.Visible() {
+			continue
+		}
+		child := obj.MinSize()
+		if child.Width > size.Width {
+			size.Width = child.Width
+		}
+		if child.Height > size.Height {
+			size.Height = child.Height
+		}
+	}
+	return size
+}
+
+// Layout 依父容器寬度、子物件最小高度垂直置中排列。
+func (vCenterLayout) Layout(objs []fyne.CanvasObject, size fyne.Size) {
+	for _, obj := range objs {
+		height := obj.MinSize().Height
+		if height > size.Height {
+			height = size.Height
+		}
+		obj.Resize(fyne.NewSize(size.Width, height))
+		obj.Move(fyne.NewPos(0, (size.Height-height)/2))
+	}
+}
+
+// vCenter 回傳垂直置中的包裝物件（詳見 vCenterLayout）。
+func vCenter(obj fyne.CanvasObject) fyne.CanvasObject {
+	if obj == nil {
+		return nil
+	}
+	return container.New(vCenterLayout{}, obj)
+}
+
 // truncateMiddle 將過長文字置中省略，保留開頭目錄與結尾名稱。
 //
 // 設計稿要求路徑以中間省略顯示，完整值另提供複製入口。

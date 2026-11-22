@@ -60,6 +60,7 @@ type projectIniDefaults struct {
 	backendAnalyze    bool
 	backendL10n       bool
 	backendCGO        bool
+	backendTrimpath   bool
 	backendAppIcon    string
 	backendIdentifier string
 
@@ -101,6 +102,7 @@ func loadProjectIniDefaults(p *project.Project) projectIniDefaults {
 			d.backendAnalyze = f.OnOff("build", "analyze", true)
 			d.backendL10n = f.OnOff("build", "l10n", true)
 			d.backendCGO = f.OnOff("build", "cgo", false)
+			d.backendTrimpath = f.OnOff("build", "trimpath", false)
 			d.backendAppIcon = strings.TrimSpace(f.Get("desktop", "appicon"))
 			d.backendIdentifier = strings.TrimSpace(f.Get("desktop", "appidentifier"))
 		}
@@ -144,7 +146,7 @@ func hasSavedProjectOptions(po app.ProjectOptions) bool {
 	return po.Backend.QuickTags != "" || po.Backend.OutputName != "" ||
 		po.Backend.Targets != "" || po.Backend.Name != "" || po.Backend.Version != "" ||
 		po.Backend.Tags != "" || po.Backend.Jobs != 0 || po.Backend.Analyze ||
-		po.Backend.L10n || po.Backend.CGO || po.Backend.Debug || po.Backend.InjectTags ||
+		po.Backend.L10n || po.Backend.CGO || po.Backend.Trimpath || po.Backend.Debug ||
 		len(po.Frontend.Targets) > 0 || po.Frontend.BaseHref != "" || po.Frontend.Version != "" ||
 		po.Frontend.Name != "" || po.Frontend.Jobs != 0 || po.Frontend.Analyze ||
 		po.Frontend.L10n || po.Frontend.Icon || po.Frontend.EmbedFonts ||
@@ -182,14 +184,15 @@ func releaseOptionsFor(a *app.App) build.BackendReleaseOptions {
 	defaults := loadProjectIniDefaults(proj)
 	jobs := defaults.backendJobs
 	opts := build.BackendReleaseOptions{
-		Targets: strings.Join(defaults.backendTargets, ","),
-		Jobs:    &jobs,
-		Analyze: boolPtrValue(defaults.backendAnalyze),
-		L10n:    boolPtrValue(defaults.backendL10n),
-		Cgo:     boolPtrValue(defaults.backendCGO),
-		Version: defaults.backendVersion,
-		Name:    defaults.backendName,
-		Tags:    splitCSV(defaults.backendTags),
+		Targets:  strings.Join(defaults.backendTargets, ","),
+		Jobs:     &jobs,
+		Analyze:  boolPtrValue(defaults.backendAnalyze),
+		L10n:     boolPtrValue(defaults.backendL10n),
+		Cgo:      boolPtrValue(defaults.backendCGO),
+		Trimpath: boolPtrValue(defaults.backendTrimpath),
+		Version:  defaults.backendVersion,
+		Name:     defaults.backendName,
+		Tags:     splitCSV(defaults.backendTags),
 	}
 	if opts.Targets == "" {
 		// 一鍵全建置不應意外變成「全部平台」的長時間建置：預設只建目前主機。
@@ -208,10 +211,10 @@ func releaseOptionsFor(a *app.App) build.BackendReleaseOptions {
 		opts.Analyze = boolPtrValue(po.Backend.Analyze)
 		opts.L10n = boolPtrValue(po.Backend.L10n)
 		opts.Cgo = boolPtrValue(po.Backend.CGO)
+		opts.Trimpath = boolPtrValue(po.Backend.Trimpath)
 		opts.Version = po.Backend.Version
 		opts.Name = po.Backend.Name
 		opts.Tags = splitCSV(po.Backend.Tags)
-		opts.InjectTags = po.Backend.InjectTags
 	}
 	return opts
 }
@@ -391,8 +394,11 @@ func showResultDialog(a *app.App, titleKey string, res app.Result) {
 }
 
 // statusBadgeRow 建立「徽章 + 說明」的一列。
+//
+// HBox 會把子物件拉滿整行高度；徽章與說明 Label 都需以 Center 包裝，才會
+// 共用同一條垂直中線（徽章固定 24dp，Label 高度只由字型決定）。
 func statusBadgeRow(badge *Badge, label *widget.Label) fyne.CanvasObject {
-	return container.NewHBox(badge.Object(), label)
+	return container.NewHBox(vCenter(badge.Object()), vCenter(label))
 }
 
 // infoRow 建立「標籤: 值」的唯讀資訊列。
@@ -790,8 +796,9 @@ func (p *overviewPage) refreshHealth(problems []app.Problem) {
 		text := p.a.T(problem.Key, "tool", problem.Detail, "path", problem.Detail,
 			"reason", problem.Detail, "error", problem.Detail, "projectName", problem.Detail)
 		// 徽章放左側、說明文字放中央並允許換行（HBox 會讓長文字撐出視窗。
+		// 徽章以 Center 包裝，避免 Border 把它拉成與多行說明同高。
 		row := container.NewBorder(nil, nil,
-			newBadgeSeverity(pagePalette, problem.Sev).Object(),
+			vCenter(newBadgeSeverity(pagePalette, problem.Sev).Object()),
 			nil,
 			wrappingLabel(text),
 		)
@@ -834,7 +841,7 @@ func (p *overviewPage) refreshTasks(snap app.Snapshot) {
 		badge := newBadge(pagePalette)
 		badge.Set(jobStateSeverity(job.State), jobStateText(p.a, job.State))
 		rows = append(rows, container.NewBorder(nil, nil,
-			badge.Object(),
+			vCenter(badge.Object()),
 			nil,
 			wrappingLabel(p.tr.t("overview.taskDuration",
 				"taskName", job.Title, "duration", shortDuration(duration))),
@@ -1051,15 +1058,15 @@ func (p *overviewPage) buildQuickCard() fyne.CanvasObject {
 
 	backendRow := container.NewVBox(
 		container.NewHBox(
-			widget.NewLabel(p.tr.t("overview.quick.backend")),
-			p.quickBackendBadge.Object(),
+			vCenter(widget.NewLabel(p.tr.t("overview.quick.backend"))),
+			vCenter(p.quickBackendBadge.Object()),
 		),
 		container.NewHBox(btn(p.quickBackendStart), btn(p.quickBackendStop)),
 	)
 	frontendRow := container.NewVBox(
 		container.NewHBox(
-			widget.NewLabel(p.tr.t("overview.quick.frontend")),
-			p.quickFrontendBadge.Object(),
+			vCenter(widget.NewLabel(p.tr.t("overview.quick.frontend"))),
+			vCenter(p.quickFrontendBadge.Object()),
 		),
 		container.NewHBox(deviceBox, btn(p.quickFrontendStart), btn(p.quickFrontendStop)),
 	)
@@ -1334,8 +1341,9 @@ func (p *overviewPage) onQuickStartAll() {
 
 // onQuickStopAll 一鍵停止：先前端、再後端，停止兩者的執行。
 //
-// 只停止後端/前端的執行；已完成的構建輸出窗口保留供使用者查看，本函式
-// 不會去關閉那些已結束的窗口。兩者都未執行時只給輕提示。
+// 只停止後端/前端的執行；快速構建窗口在完成後即依偏好收尾（預設自動關閉，
+// 不留「按任意鍵」窗口），本函式不會去關閉其它已結束的窗口。兩者都未執行時
+// 只給輕提示。
 func (p *overviewPage) onQuickStopAll() {
 	if p.quickBusy {
 		return

@@ -62,6 +62,7 @@ type jobManager struct {
 	dirs     DirInfo
 	onDone   func(JobInfo)
 	extraEnv func() []string
+	keepOpen func() bool
 
 	jobs    map[string]*jobEntry
 	order   []string // 新到舊
@@ -87,6 +88,9 @@ type jobConfig struct {
 	RingSize    int
 	OnDone      func(JobInfo)
 	ExtraEnv    func() []string
+	// KeepOpen 回傳目前偏好「任務完成後保留終端視窗」；每次開窗時即時讀取，
+	// 因此設定頁保存後對下一個窗口任務立即生效（不會滯留舊值）。
+	KeepOpen func() bool
 }
 
 // newJobManager 建立 Job 管理器。
@@ -100,6 +104,7 @@ func newJobManager(cfg jobConfig) *jobManager {
 		dirs:        cfg.Dirs,
 		onDone:      cfg.OnDone,
 		extraEnv:    cfg.ExtraEnv,
+		keepOpen:    cfg.KeepOpen,
 		logKeep:     cfg.LogKeep,
 		maxLogFiles: cfg.MaxLogFiles,
 		ringSize:    cfg.RingSize,
@@ -388,6 +393,7 @@ func (jm *jobManager) runWindowCommands(ctx context.Context, j *jobEntry, cmds [
 		Title:    j.info.Title,
 		Commands: cmds,
 		Kind:     tk,
+		KeepOpen: jm.keepOpenValue(),
 		LogDir:   termLogDir(jm.dirs.LogDir),
 	}
 	info, err := tr.Start(spec)
@@ -610,6 +616,7 @@ func (jm *jobManager) runCmdSegment(ctx context.Context, j *jobEntry, indexes []
 		Title:    j.info.Title,
 		Commands: cmds,
 		Kind:     termOneShot,
+		KeepOpen: jm.keepOpenValue(),
 		LogDir:   termLogDir(jm.dirs.LogDir),
 	}
 	info, err := tr.Start(spec)
@@ -1125,6 +1132,17 @@ func (jm *jobManager) extraEnvList() []string {
 		return nil
 	}
 	return jm.extraEnv()
+}
+
+// keepOpenValue 回傳「任務完成後保留終端視窗」的目前偏好。
+//
+// 每次開窗前都重新讀取（而非建立 jobManager 時快照），使設定頁保存後
+// 對後續窗口任務即時生效；未注入時回退 false（完成即關窗，符合預設）。
+func (jm *jobManager) keepOpenValue() bool {
+	if jm.keepOpen == nil {
+		return false
+	}
+	return jm.keepOpen()
 }
 
 // containsInt 判斷整數切片是否包含指定值。

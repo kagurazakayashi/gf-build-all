@@ -15,7 +15,7 @@
 // 建置（Windows，cgo + gcc）：
 //
 //	CGO_ENABLED=1 CC=gcc PATH 前置 MSYS2 mingw64\bin \
-//	  go build -ldflags "-H windowsgui -s -w -X main.Version=1.0.0" -o bin/GFBuildAll.exe .
+//	  go build -ldflags "-H windowsgui -s -w -X main.Version=1.1.0" -o bin/GFBuildAll.exe .
 //
 // 開發用構建保留控制台：go build -o bin/gf-build-all-dev.exe .
 package main
@@ -41,8 +41,8 @@ import (
 
 // 版本資訊變數；由 -ldflags -X 覆寫（見檔頭建置說明）。
 var (
-	// Version 是應用版本號（預設 1.0.0）。
-	Version = "1.0.0"
+	// Version 是應用版本號（預設 1.1.0）。
+	Version = "1.1.0"
 	// Commit 是 Git commit（可空）。
 	Commit = ""
 	// BuildTime 是構建時間（可空）。

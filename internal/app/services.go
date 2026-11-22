@@ -252,7 +252,8 @@ func (a *App) StopFrontendDebug() Result {
 // StartAllDebug 一鍵啟動：快速構建（外部窗口）→ 啟動後端 → 啟動前端。
 //
 // 快速構建完成且成功後才啟動服務；任何一步失敗都中止並保持後端未啟動
-// （若後端已啟動則停止其運行進程，但不關閉已完成的構建輸出窗口）。
+// （若後端已啟動則停止其運行進程；已完成的構建輸出窗口是否保留由偏好
+// Preferences.KeepTerminalWindow 決定）。
 // 建置在背景進行，結果經 Bus/EvHealth 通知 UI。
 func (a *App) StartAllDebug(device string) Result {
 	return a.action("start-all-debug", func() Result {
@@ -320,8 +321,10 @@ func (a *App) runStartAllDebug(buildJobID, device string) {
 
 // StopAllDebug 停止一鍵啟動的「運行中服務」：先前端、再後端。
 //
-// 只停止後端/前端運行進程（連同其端口）；**已完成的構建輸出窗口保留不關閉**
-// （termrun 以 pause 保窗供使用者查看輸出），因此此動作不會呼叫全域 StopAll。
+// 只停止後端/前端運行進程（連同其端口）；不呼叫全域 StopAll，避免誤殺本次
+// 一鍵啟動之外的任務窗口。快速構建窗口的收尾由偏好 Preferences.KeepTerminalWindow
+// 決定：預設 false 時腳本完成即結束、視窗自動關閉，因此一鍵停止後桌面不會留下
+// 「按任意鍵」的構建窗口；使用者顯式設為 true 時，已完成的構建窗口依其意願保留。
 func (a *App) StopAllDebug() Result {
 	return a.action("stop-all-debug", func() Result {
 		status := a.Services()

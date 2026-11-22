@@ -26,7 +26,8 @@ type termKind uint8
 const (
 	// termOneShot 是一次性任務（建置/腳本）：命令結束即完成。
 	termOneShot termKind = iota + 1
-	// termService 是常駐服務（後端）：窗口保留，行程結束後 pause。
+	// termService 是常駐服務（後端）：窗口保留輸出，行程結束後是否等待關窗
+	// 由 termSpec.KeepOpen（應用偏好）決定。
 	termService
 	// termInteractive 是互動式任務（flutter run）：窗口可輸入。
 	termInteractive
@@ -72,6 +73,9 @@ type termSpec struct {
 	Kind termKind
 	// Timeout 是整體逾時；0 表示無上限。
 	Timeout time.Duration
+	// KeepOpen 為 true 時，任務完成後保留終端視窗等待使用者關閉；
+	// false（預設）時腳本結束即自動關閉視窗。
+	KeepOpen bool
 	// LogDir 是腳本與完成標記的根目錄（app 傳入 <logs>/term）。
 	LogDir string
 }

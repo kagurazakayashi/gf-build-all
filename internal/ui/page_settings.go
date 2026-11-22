@@ -77,12 +77,13 @@ type settingsPage struct {
 	installTarget    string
 
 	// 一般與控制台控件。
-	langSelect       *widget.Select
-	themeSelect      *widget.Select
-	confirmOnExit    *widget.Check
-	recentLimitEntry *widget.Entry
-	logLinesEntry    *widget.Entry
-	logDirLabel      *widget.Label
+	langSelect         *widget.Select
+	themeSelect        *widget.Select
+	confirmOnExit      *widget.Check
+	keepTerminalWindow *widget.Check
+	recentLimitEntry   *widget.Entry
+	logLinesEntry      *widget.Entry
+	logDirLabel        *widget.Label
 
 	successKeepEntry *widget.Entry
 	keepFailedCheck  *widget.Check
@@ -336,10 +337,20 @@ func (p *settingsPage) buildGeneralCard() fyne.CanvasObject {
 	})
 	p.confirmOnExit.SetChecked(p.prefs.ConfirmOnExit)
 
+	// 任務完成後是否保留終端視窗：預設關閉（腳本結束即關窗，不留按任意鍵窗口）。
+	// 每次切換即保存，jobManager 在下一個窗口任務開窗時讀取，因此即時生效。
+	p.keepTerminalWindow = widget.NewCheck(p.tr("settings.keepTerminalWindow"), func(checked bool) {
+		p.prefs.KeepTerminalWindow = checked
+		p.savePrefs()
+	})
+	p.keepTerminalWindow.SetChecked(p.prefs.KeepTerminalWindow)
+
 	form := container.NewVBox(
 		container.NewBorder(nil, nil, widget.NewLabel(p.tr("settings.language")), nil, p.langSelect),
 		container.NewBorder(nil, nil, widget.NewLabel(p.tr("settings.theme")), nil, p.themeSelect),
 		p.confirmOnExit,
+		p.keepTerminalWindow,
+		newHint(pagePalette, p.tr("settings.keepTerminalWindow.help")),
 	)
 	p.recentLimitEntry = p.newIntEntry(p.prefs.RecentLimit, settingsRecentLimitMin, settingsRecentLimitMax, func(value int) {
 		if value == p.prefs.RecentLimit {
@@ -494,7 +505,7 @@ func (p *settingsPage) buildToolsCard() fyne.CanvasObject {
 	p.checkingLabel = widget.NewLabel(p.tr("settings.tools.checking"))
 	p.checkingLabel.Hide()
 	p.recheckBtn = widget.NewButtonWithIcon(p.tr("settings.tools.recheck"), theme.ViewRefreshIcon(), p.recheckTools)
-	header := container.NewBorder(nil, nil, nil, container.NewHBox(p.checkingLabel, p.recheckBtn))
+	header := container.NewBorder(nil, nil, nil, container.NewHBox(vCenter(p.checkingLabel), p.recheckBtn))
 
 	p.toolsBox = container.NewVBox()
 	p.fillToolRows(p.a.Tools())
@@ -568,7 +579,7 @@ func (p *settingsPage) buildToolRow(name string, tool env.Tool) fyne.CanvasObjec
 
 	nameLabel := widget.NewLabel(title)
 	nameLabel.TextStyle = fyne.TextStyle{Bold: true}
-	left := newMinSizeBox(container.NewHBox(nameLabel, badge.Object()), 200, 0)
+	left := newMinSizeBox(container.NewHBox(vCenter(nameLabel), badge.Object()), 200, 0)
 	return container.NewBorder(nil, nil, left, nil, details)
 }
 
@@ -834,7 +845,7 @@ func (p *settingsPage) buildInstallCard() fyne.CanvasObject {
 		container.NewBorder(nil, nil, widget.NewLabel(p.tr("settings.install.target")), nil, p.installTargetEntry),
 		p.gitWarning,
 		p.gitSuggestionBox,
-		container.NewHBox(p.installBtn, p.installStatus),
+		container.NewHBox(p.installBtn, vCenter(p.installStatus)),
 	)
 	p.refreshGitStatus()
 	return widget.NewCard(p.tr("settings.install"), "", body)

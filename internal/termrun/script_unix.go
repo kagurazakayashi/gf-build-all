@@ -11,8 +11,9 @@ import (
 // buildUnixScript 產生 POSIX sh 包裝腳本內容。
 //
 // 結構：逐步 echo、cd、export、執行命令；失敗時非 Optional 記錄 failedStep 並停止，
-// Optional 僅警告繼續；最後寫 marker（JSON）並以 read 保留視窗（多數終端模擬器另有
-// --hold，雙重保險）。
+// Optional 僅警告繼續；最後寫 marker（JSON）。spec.KeepOpen=true 時再以 read 等待
+// 使用者關窗（多數終端模擬器另有 --hold，雙重保險）；false（預設）時腳本直接結束，
+// 終端模擬器隨之關閉視窗。
 func buildUnixScript(spec Spec, markerPath string) (string, error) {
 	if len(spec.Commands) == 0 {
 		return "", fmt.Errorf("%w：Commands 不可為空", ErrInvalidSpec)
@@ -99,8 +100,10 @@ func buildUnixScript(spec Spec, markerPath string) (string, error) {
 	b.WriteString("else\n")
 	b.WriteString("  printf '{\"ok\":true,\"exitCode\":0,\"failedStep\":0,\"endedAt\":\"\"}\\n' > " + markerQuoted + "\n")
 	b.WriteString("fi\n")
-	b.WriteString("printf '\\nPress Enter to close this window...'\n")
-	b.WriteString("read -r _gf_keep_window || true\n")
+	if spec.KeepOpen {
+		b.WriteString("printf '\\nPress Enter to close this window...'\n")
+		b.WriteString("read -r _gf_keep_window || true\n")
+	}
 	b.WriteString("exit 0\n")
 	return b.String(), nil
 }
