@@ -80,10 +80,18 @@ type maintenancePage struct {
 	copyBtn     *widget.Button
 	cancelSub   func()
 
-	mu      sync.Mutex
-	jobID   string
-	running bool
-	options maintenanceOptions
+	// 建置快取清理與主密鑰權限修復按鈕。
+	cleanFrontendBtn *widget.Button
+	cleanBackendBtn  *widget.Button
+	cleanAllBtn      *widget.Button
+	fixPermBtn       *widget.Button
+
+	mu             sync.Mutex
+	jobID          string
+	running        bool
+	cleanupJobID   string
+	cleanupRunning bool
+	options        maintenanceOptions
 }
 
 // maintenanceOptions 是使用者勾選的子模組更新選項。
@@ -135,6 +143,27 @@ func (p *maintenancePage) build() {
 		widget.NewSeparator(),
 		newHint(pagePalette, p.tr.t("maintenance.externalHint")),
 		container.NewHBox(p.updateBtn),
+	))
+
+	// 建置快取清理與主密鑰權限修復（維護頁的一次性動作）。
+	p.cleanFrontendBtn = widget.NewButtonWithIcon(p.tr.t("cleanup.button.frontend"),
+		theme.DeleteIcon(), func() { p.confirmClean(app.CleanFrontend) })
+	p.cleanBackendBtn = widget.NewButtonWithIcon(p.tr.t("cleanup.button.backend"),
+		theme.DeleteIcon(), func() { p.confirmClean(app.CleanBackend) })
+	p.cleanAllBtn = widget.NewButtonWithIcon(p.tr.t("cleanup.button.all"),
+		theme.DeleteIcon(), func() { p.confirmClean(app.CleanAll) })
+	p.cleanAllBtn.Importance = widget.MediumImportance
+	p.fixPermBtn = widget.NewButtonWithIcon(p.tr.t("cleanup.button.permission"),
+		theme.SettingsIcon(), p.confirmFixPermissions)
+	p.fixPermBtn.Importance = widget.MediumImportance
+
+	cleanupCard := widget.NewCard(p.tr.t("cleanup.card.title"), "", container.NewVBox(
+		wrappingLabel(p.tr.t("cleanup.description")),
+		widget.NewSeparator(),
+		container.NewHBox(p.cleanFrontendBtn, p.cleanBackendBtn, p.cleanAllBtn),
+		widget.NewSeparator(),
+		wrappingLabel(p.tr.t("cleanup.permission.help")),
+		container.NewHBox(p.fixPermBtn),
 	))
 
 	// 五個固定步驟列：左側「序號 + 名稱」，右側狀態。
@@ -194,6 +223,7 @@ func (p *maintenancePage) build() {
 		hintLabel(p.tr.t("maintenance.description")),
 		p.emptyHint,
 		options,
+		cleanupCard,
 		stepsCard,
 		p.statusBox,
 		results,
@@ -237,7 +267,7 @@ func (p *maintenancePage) subscribe() {
 		default:
 			return
 		}
-		if ev.Job.Kind != build.KindSubmodule {
+		if ev.Job.Kind != build.KindSubmodule && ev.Job.Kind != build.KindCleanup {
 			return
 		}
 		job := *ev.Job
@@ -245,8 +275,13 @@ func (p *maintenancePage) subscribe() {
 	})
 }
 
-// handleEvent 在 UI 執行緒處理子模組更新任務事件。
+// handleEvent 在 UI 執行緒處理任務事件。
 func (p *maintenancePage) handleEvent(t app.EventType, job app.JobInfo) {
+	// 快取清理/權限修復使用獨立的 Job，不映射到子模組更新的五個步驟列。
+	if job.Kind == build.KindCleanup {
+		p.handleCleanupEvent(t, job)
+		return
+	}
 	p.mu.Lock()
 	if p.jobID == "" && t == app.EvJobStarted {
 		p.jobID = job.ID
@@ -447,6 +482,130 @@ func (p *maintenancePage) refreshAvailability() {
 		p.emptyHint.Show()
 		p.updateBtn.Disable()
 	}
+
+	// 快取清理/權限修復：需已開啟專案且對應的一端存在；任務執行中全部禁用。
+	p.mu.Lock()
+	cleanupBusy := p.cleanupRunning
+	p.mu.Unlock()
+	hasFrontend := proj != nil && proj.Frontend != nil
+	hasBackend := proj != nil && proj.Backend != nil
+	setEnabled := func(btn *widget.Button, enabled bool) {
+		if btn == nil {
+			return
+		}
+		if enabled && !cleanupBusy {
+			btn.Enable()
+		} else {
+			btn.Disable()
+		}
+	}
+	setEnabled(p.cleanFrontendBtn, hasFrontend)
+	setEnabled(p.cleanBackendBtn, hasBackend)
+	setEnabled(p.cleanAllBtn, hasFrontend || hasBackend)
+	setEnabled(p.fixPermBtn, hasBackend)
+}
+
+// handleCleanupEvent 處理快取清理/權限修復任務的生命週期（UI 執行緒）。
+func (p *maintenancePage) handleCleanupEvent(t app.EventType, job app.JobInfo) {
+	p.mu.Lock()
+	if t == app.EvJobStarted && p.cleanupJobID == "" {
+		p.cleanupJobID = job.ID
+		p.cleanupRunning = true
+	}
+	mine := p.cleanupJobID != "" && job.ID == p.cleanupJobID
+	if mine && t == app.EvJobDone {
+		p.cleanupRunning = false
+		p.cleanupJobID = ""
+	}
+	p.mu.Unlock()
+	if !mine {
+		return
+	}
+	if t == app.EvJobStarted {
+		p.showStatus(TaskStepRunning, p.tr.t("cleanup.running"))
+		p.refreshAvailability()
+		return
+	}
+	if t != app.EvJobDone {
+		return
+	}
+	p.refreshAvailability()
+	switch {
+	case job.State == app.JobDone:
+		p.showStatus(TaskStepSucceeded, p.tr.t("cleanup.succeeded"))
+	case job.Err != "":
+		p.showStatus(TaskStepFailed, job.Err)
+	case job.State == app.JobCanceled:
+		p.showStatus(TaskStepWarning, p.tr.t("status.cancelled"))
+	default:
+		p.showStatus(TaskStepFailed, p.tr.t("cleanup.failed"))
+	}
+}
+
+// confirmClean 確認後啟動指定範圍的快取清理。
+func (p *maintenancePage) confirmClean(scope app.CleanScope) {
+	if p.a.Project() == nil {
+		p.showStatus(TaskStepFailed, p.tr.t("maintenance.noRepository"))
+		return
+	}
+	p.mu.Lock()
+	busy := p.cleanupRunning
+	p.mu.Unlock()
+	if busy {
+		return
+	}
+	d := dialog.NewConfirm(
+		p.tr.t("cleanup.confirm.title"),
+		p.tr.t("cleanup.confirm.message."+string(scope)),
+		func(ok bool) {
+			if !ok {
+				return
+			}
+			res := p.a.CleanCaches(scope)
+			if !res.OK {
+				showResultDialog(p.a, "cleanup.failed", res)
+				return
+			}
+			p.showStatus(TaskStepRunning, p.tr.t("cleanup.running"))
+		},
+		currentWindow(),
+	)
+	d.SetConfirmText(p.tr.t("cleanup.confirm.action"))
+	d.SetDismissText(p.tr.t("action.cancel"))
+	d.Show()
+}
+
+// confirmFixPermissions 確認後修復 Evernight 主密鑰檔案的權限。
+func (p *maintenancePage) confirmFixPermissions() {
+	if p.a.Project() == nil {
+		p.showStatus(TaskStepFailed, p.tr.t("maintenance.noRepository"))
+		return
+	}
+	p.mu.Lock()
+	busy := p.cleanupRunning
+	p.mu.Unlock()
+	if busy {
+		return
+	}
+	d := dialog.NewConfirm(
+		p.tr.t("cleanup.confirm.title"),
+		p.tr.t("cleanup.confirm.message.permission"),
+		func(ok bool) {
+			if !ok {
+				return
+			}
+			res := p.a.FixPermissions()
+			if !res.OK {
+				showResultDialog(p.a, "cleanup.failed", res)
+				return
+			}
+			p.showStatus(TaskStepRunning, p.tr.t("cleanup.running"))
+		},
+		currentWindow(),
+	)
+	d.SetConfirmText(p.tr.t("cleanup.confirm.action"))
+	d.SetDismissText(p.tr.t("action.cancel"))
+	d.Show()
 }
 
 // submoduleStatusProvider 是 app 的選購能力：同步查詢 git submodule status。

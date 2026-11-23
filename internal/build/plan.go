@@ -46,6 +46,8 @@ const (
 	KindFlutterRun Kind = "flutter-run"
 	// KindIcon 是圖示產生（flutter_icon_creator）。
 	KindIcon Kind = "icon"
+	// KindCleanup 是建置快取清理與檔案權限修復（維護頁的一次性動作）。
+	KindCleanup Kind = "cleanup"
 )
 
 // Op 是步驟的執行方式。
