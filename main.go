@@ -65,8 +65,15 @@ func main() {
 		selfTest    = flag.Bool("selftest", false, "無視窗自檢並輸出 JSON 後退出（CI/Linux 冒煙）")
 		selfTestOut = flag.String("selftest-out", "", "自檢 JSON 原子寫入的檔案路徑（與 --selftest 同用）")
 		debugLog    = flag.Bool("debug-log", false, "將應用事件寫入日誌目錄的 debug 檔（除錯用）")
+		repairKey   = flag.String("repair-key", "", "受限的 UAC 提權助手：修復指定 Evernight master.key 的擁有者與 ACL 後退出")
 	)
 	flag.Parse()
+
+	// 僅由非管理員的修復流程透過 ShellExecuteW("runas") 呼叫；不建立視窗或任何
+	// 網路/終端任務。目標形狀與大小由 app.RunKeyRepairHelper 再次驗證。
+	if *repairKey != "" {
+		os.Exit(app.RunKeyRepairHelper(*repairKey))
+	}
 
 	buildInfo := app.BuildInfo{
 		AppName:   appName,

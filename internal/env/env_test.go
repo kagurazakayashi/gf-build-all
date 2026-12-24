@@ -296,6 +296,33 @@ func TestDetectWithFakePATH(t *testing.T) {
 	}
 }
 
+// TestDetectFlutterSkipsVersionCheck 驗證探測 Flutter 時把 --no-version-check
+// 放在全域選項位置，避免版本查詢觸發 git fetch --tags 而逾時或留下孤兒行程。
+func TestDetectFlutterSkipsVersionCheck(t *testing.T) {
+	dir := t.TempDir()
+	if runtime.GOOS == "windows" {
+		body := "@echo off\r\n" +
+			"if not \"%~1\"==\"--no-version-check\" exit /b 9\r\n" +
+			"echo {\"frameworkVersion\":\"9.8.7\"}\r\n"
+		if err := os.WriteFile(filepath.Join(dir, "flutter.bat"), []byte(body), 0o644); err != nil {
+			t.Fatalf("建立偽造 flutter 失敗：%v", err)
+		}
+	} else {
+		body := "#!/bin/sh\n[ \"$1\" = \"--no-version-check\" ] || exit 9\nprintf '%s\\n' '{\"frameworkVersion\":\"9.8.7\"}'\n"
+		if err := os.WriteFile(filepath.Join(dir, "flutter"), []byte(body), 0o755); err != nil {
+			t.Fatalf("建立偽造 flutter 失敗：%v", err)
+		}
+	}
+	isolatePATH(t, dir)
+	tool := detectFlutter(context.Background())
+	if !tool.Found {
+		t.Fatalf("應找到偽造 flutter：%+v", tool)
+	}
+	if tool.Version != "9.8.7" {
+		t.Fatalf("版本應為 9.8.7，實際 %q（Err=%q）", tool.Version, tool.Err)
+	}
+}
+
 func TestDetectContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

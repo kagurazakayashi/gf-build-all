@@ -178,6 +178,8 @@ The Overview page has a quick-control card at the top:
 
 All output for these actions appears in separate command windows; the quick-control buttons are disabled while a step is in progress.
 
+**Startup protection**: clicking *Start* for the backend or *One-click start frontend + backend* first checks whether `master.key` is readable. If an ACL blocks it, the app shows a *Repair backend key permissions and start?* dialog. After you confirm, Windows requests administrator authorization (UAC); a restricted `--repair-key` helper changes only the owner and access permissions of `master.key`, then startup continues automatically. Declining the prompt does not start the backend. Frontend debugging, Flutter toolchain detection and device listing pass `--no-version-check`, skipping the update check that can hang in `git fetch --tags`; on Windows, a timed-out probe also recycles the whole child tree with `taskkill /T`, so no process is left holding the Flutter startup lock.
+
 ### Backend builds
 
 - **Quick build** (backend tab): builds the local binary with the backend tags and the debug optimization flag. Tags, output name and the debug flag are editable; *quick build and restart* and *quick build + frontend Web and restart* run the steps in order and stop at the first failure. The build opens in its own command window.
@@ -196,6 +198,8 @@ Start and stop the backend from the dashboard quick controls or the backend page
 The maintenance page reproduces the root `submodule_update` script: submodule URL sync, submodule update (`--remote` optional and off by default in the UI), font extraction, Flutter Web initialization and `dart pub get`, followed by a `git submodule status` summary. Each command segment opens its own command window (the file steps run in the application); the confirmation dialog makes clear that `--remote` moves Git pointers.
 
 The same page also hosts **build cache and permissions** actions. *Clear frontend cache* deletes `frontend/build` (Flutter/CMake output, including a stale `CMakeCache.txt` that may still point at an old JDK path, and debug activity logs); *Clear backend cache* deletes the backend debug executable and runs `go clean -cache`; *Clear all* does both. *Repair permissions* changes the owner of `build/data/evernight/master.key` to the current user and restricts its ACL to the current user, SYSTEM and Administrators (Windows; on other platforms the file is set to mode 0600). This fixes the *cannot open key file* / *owner is not a trusted principal* startup failure seen when a project directory is copied from another machine or account. The database, configuration and logs are never deleted, and all actions require confirmation.
+
+If the app is not elevated, Windows requests UAC automatically and runs the restricted helper. Repair changes only the owner and ACL of `master.key`; it does not read or modify key contents or delete databases, configuration or logs.
 
 ### Command windows and logs
 

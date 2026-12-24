@@ -6,10 +6,10 @@ import (
 )
 
 func TestFlutterDevicesArgs(t *testing.T) {
-	if got := FlutterDevicesArgs(); !reflect.DeepEqual(got, []string{"devices"}) {
+	if got := FlutterDevicesArgs(); !reflect.DeepEqual(got, []string{"--no-version-check", "devices"}) {
 		t.Errorf("FlutterDevicesArgs = %#v", got)
 	}
-	if got := FlutterDevicesMachineArgs(); !reflect.DeepEqual(got, []string{"devices", "--machine"}) {
+	if got := FlutterDevicesMachineArgs(); !reflect.DeepEqual(got, []string{"--no-version-check", "devices", "--machine"}) {
 		t.Errorf("FlutterDevicesMachineArgs = %#v", got)
 	}
 }

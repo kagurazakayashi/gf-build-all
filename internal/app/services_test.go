@@ -166,6 +166,9 @@ func TestStartFrontendDebugValidation(t *testing.T) {
 		t.Fatalf("前端除錯應為 interactive 窗口：kind=%d", spec.Kind)
 	}
 	joined := strings.Join(spec.Commands[0].Args, "\x00")
+	if !strings.Contains(joined, "--no-version-check\x00run") {
+		t.Fatalf("args 應在 run 前傳入 --no-version-check，避免更新檢查卡住：%v", spec.Commands[0].Args)
+	}
 	if !strings.Contains(joined, "-d\x00"+a.DefaultDebugDevice()) {
 		t.Fatalf("args 應含預設裝置：%v", spec.Commands[0].Args)
 	}

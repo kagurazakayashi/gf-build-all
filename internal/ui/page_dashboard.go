@@ -1079,6 +1079,7 @@ func (p *overviewPage) buildQuickCard() fyne.CanvasObject {
 	body := container.NewVBox(
 		newSectionTitle(pagePalette, p.tr.t("overview.quick.title")),
 		newHint(pagePalette, p.tr.t("overview.quick.externalHint")),
+		newHint(pagePalette, p.tr.t("overview.quick.recoveryHint")),
 		backendRow,
 		frontendRow,
 		widget.NewSeparator(),
@@ -1244,9 +1245,72 @@ func (p *overviewPage) onQuickStartBackend() {
 	runAppActionAsync(p.a.StartBackendDebug, func(res app.Result) {
 		p.quickBusy = false
 		if !res.OK {
-			showResultDialog(p.a, "backend.run.startFailed", res)
+			if !p.promptBackendRecovery(res, p.a.StartBackendDebug, nil) {
+				showResultDialog(p.a, "backend.run.startFailed", res)
+			}
 		} else {
 			p.infoBar.Show(SevInfo, p.tr.t("overview.quick.stepStartBackend"), 0)
+		}
+		p.refresh()
+	})
+}
+
+// promptBackendRecovery 在後端啟動被 master.key 權限阻止時顯示可行動的修復確認框。
+//
+// retry 是修復成功後要重試的啟動動作（單獨啟動後端或一鍵啟動前後端）。
+// 回傳 true 表示已接手顯示修復流程，呼叫端不再顯示一般錯誤框。
+func (p *overviewPage) promptBackendRecovery(res app.Result, retry func() app.Result, onRecovered func()) bool {
+	if res.OK || res.Err == nil || res.Err.Code != app.ErrNeedsRepair {
+		return false
+	}
+	body := container.NewVBox(
+		wrappingLabel(p.tr.t("recovery.backend.prompt")),
+		wrappingLabel(p.a.ErrorText(res.Err)),
+		wrappingLabel(p.tr.t("recovery.backend.uacHint")),
+	)
+	d := dialog.NewCustomConfirm(
+		p.tr.t("recovery.backend.title"),
+		p.tr.t("recovery.backend.confirm"),
+		p.tr.t("action.cancel"),
+		body,
+		func(ok bool) {
+			if !ok {
+				return
+			}
+			p.runBackendRecovery(retry, onRecovered)
+		},
+		currentWindow(),
+	)
+	d.Resize(fyne.NewSize(640, 340))
+	d.Show()
+	return true
+}
+
+// runBackendRecovery 在背景請求管理員修復主密鑰權限，成功後立即重試啟動。
+//
+// RepairKeyPermissions 在非管理員 Windows 上會開啟 UAC；Fyne 主執行緒不可等待，
+// 所以整個流程（含 UAC 與讀取修復結果）放在 goroutine，完成才回到 UI 更新狀態。
+func (p *overviewPage) runBackendRecovery(retry func() app.Result, onRecovered func()) {
+	if p.quickBusy {
+		return
+	}
+	p.quickBusy = true
+	p.refresh()
+	p.infoBar.Show(SevInfo, p.tr.t("recovery.backend.working"), 0)
+	runAppActionAsync(func() app.Result {
+		if rep := p.a.RepairKeyPermissions(); !rep.OK {
+			return rep
+		}
+		return retry()
+	}, func(res app.Result) {
+		p.quickBusy = false
+		if !res.OK {
+			showResultDialog(p.a, "dialog.title.error", res)
+		} else {
+			p.infoBar.ShowSuccess(p.tr.t("recovery.backend.continued"), "", nil)
+			if onRecovered != nil {
+				onRecovered()
+			}
 		}
 		p.refresh()
 	})
@@ -1329,7 +1393,11 @@ func (p *overviewPage) onQuickStartAll() {
 	runAppActionAsync(func() app.Result { return p.a.StartAllDebug(device) }, func(res app.Result) {
 		p.quickBusy = false
 		if !res.OK {
-			showResultDialog(p.a, "dialog.title.error", res)
+			if !p.promptBackendRecovery(res, func() app.Result { return p.a.StartAllDebug(device) }, func() {
+				p.quickStartAllPending = true
+			}) {
+				showResultDialog(p.a, "dialog.title.error", res)
+			}
 			p.refresh()
 			return
 		}

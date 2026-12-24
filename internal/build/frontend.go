@@ -222,7 +222,8 @@ type FlutterRunOptions struct {
 
 // FlutterRun 建構 flutter run 互動式除錯計畫。
 //
-// 等價命令：flutter run --debug -d <device> [extra...]
+// 等價命令：flutter --no-version-check run --debug -d <device> [extra...]
+// 全域選項必須放在 run 之前；跳過更新檢查可避免 git fetch --tags 卡住啟動。
 // 工作目錄為 <repo>/frontend；命令為互動式（可寫 stdin）並會擷取本機 URL。
 // 除錯執行不設逾時（長時間執行），由使用者按停止結束。
 func FlutterRun(p *project.Project, o FlutterRunOptions) (*Plan, error) {
@@ -252,7 +253,8 @@ func FlutterRun(p *project.Project, o FlutterRunOptions) (*Plan, error) {
 		return nil, fmt.Errorf("%w：裝置識別碼不得以 '-' 開頭：%q", ErrInvalidOption, device)
 	}
 
-	args := make([]string, 0, 4+len(o.ExtraArgs))
+	args := make([]string, 0, 5+len(o.ExtraArgs))
+	args = append(args, "--no-version-check")
 	args = append(args, "run")
 	if o.Debug {
 		args = append(args, "--debug")

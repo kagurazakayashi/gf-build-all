@@ -104,6 +104,12 @@ func (a *App) startBackendDebug(o RunBackendOptions) Result {
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 			return fail(ErrPreflight, "backend.run.workingDirectoryRequired", dir)
 		}
+		// Evernight 會在啟動初期載入 master.key。檔案存在但目前使用者讀不到時，
+		// 先回傳可修復的錯誤讓 UI 引導處理，避免白等 30 秒致命退出計時。
+		if keyPath, keyErr := backendKeyAccessError(proj); keyErr != nil {
+			return fail(ErrNeedsRepair, "recovery.backend.keyUnreadable",
+				fmt.Sprintf("%s：%v", keyPath, keyErr))
+		}
 		// 服務單例：同類型同時只允許一個。
 		a.mu.RLock()
 		runningID := a.backendJobID
@@ -191,7 +197,10 @@ func (a *App) StartFrontendDebug(device string, extraArgs []string) Result {
 			}
 		}
 		flutterPath := strings.TrimSpace(tools.Flutter.Path)
-		args := []string{"run", "--debug", "-d", device}
+		// 全域選項須在 run 之前。Flutter 預設的更新檢查可能執行 git fetch --tags
+		// 並長時間卡住（尤其 SSH 認證/遠端不可用）；--no-version-check 只跳過
+		// 這項非必要的線上檢查，不影響依賴、編譯、除錯器或應用執行。
+		args := []string{"--no-version-check", "run", "--debug", "-d", device}
 		args = append(args, extraArgs...)
 		var cmd termCommand
 		if runtime.GOOS == "windows" {
@@ -277,6 +286,10 @@ func (a *App) StartAllDebug(device string) Result {
 		}
 		if status.FrontendRunning {
 			return busyResult(status.Frontend.ID)
+		}
+		if keyPath, keyErr := backendKeyAccessError(proj); keyErr != nil {
+			return fail(ErrNeedsRepair, "recovery.backend.keyUnreadable",
+				fmt.Sprintf("%s：%v", keyPath, keyErr))
 		}
 		// 快速構建（沿用 GUI 已保存的快速構建參數，預設開啟除錯優化）。
 		quick := a.ProjectOptions().Backend

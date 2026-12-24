@@ -191,9 +191,12 @@ func detectXZ(ctx context.Context) Tool {
 
 // detectFlutter 偵測 Flutter。
 //
-// 優先使用 `flutter --version --machine`（輸出 JSON，較穩定），失敗時退回
-// `flutter --version`（解析人類可讀輸出）；若第一個指令已逾時則不再重試，
-// 確保單一工具的探測時間不超過逾時上限。
+// 優先使用 `flutter --no-version-check --version --machine`（輸出 JSON，較穩定），
+// 失敗時退回 `flutter --no-version-check --version`（解析人類可讀輸出）。
+// 必須在子命令前加 --no-version-check：預設的更新檢查會執行 git fetch --tags，
+// 在離線、SSH 認證或遠端倉庫異常時可能永久卡住，既讓工具鏈顯示「版本未知」，
+// 也可能留下持有 Flutter 啟動鎖的孤兒行程，阻擋後續 flutter run。
+// 若第一個指令已逾時則不再重試，確保單一工具的探測時間不超過逾時上限。
 func detectFlutter(ctx context.Context) Tool {
 	tool := Tool{Name: ToolNameFlutter}
 	path, err := exec.LookPath(ToolNameFlutter)
@@ -204,7 +207,7 @@ func detectFlutter(ctx context.Context) Tool {
 	tool.Path = path
 	tool.Found = true
 
-	if output, err := runCommand(ctx, path, "--version", "--machine"); err == nil {
+	if output, err := runCommand(ctx, path, "--no-version-check", "--version", "--machine"); err == nil {
 		if version := parseFlutterVersionJSON(output); version != "" {
 			tool.Version = version
 			return tool
@@ -218,7 +221,7 @@ func detectFlutter(ctx context.Context) Tool {
 		}
 		return tool
 	}
-	output, err := runCommand(ctx, path, "--version")
+	output, err := runCommand(ctx, path, "--no-version-check", "--version")
 	if err != nil {
 		tool.Err = err.Error()
 		return tool
@@ -348,6 +351,17 @@ func runCommand(ctx context.Context, path string, args ...string) (string, error
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.WaitDelay = waitDelay
+	if runtime.GOOS == "windows" {
+		// flutter 是 .bat，Go 啟動的根行程只是 cmd.exe；CommandContext 預設只終止
+		// 根行程，會留下仍持有啟動鎖的 dart/dartvm。改成 taskkill /T 連同子樹一起
+		// 回收，才能避免一次探測逾時演變成後續所有 Flutter 命令永久等待。
+		cmd.Cancel = func() error {
+			if cmd.Process == nil {
+				return nil
+			}
+			return exec.Command("taskkill", "/PID", fmt.Sprintf("%d", cmd.Process.Pid), "/T", "/F").Run()
+		}
+	}
 	output, err := cmd.CombinedOutput()
 	text := string(output)
 

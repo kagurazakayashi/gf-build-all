@@ -126,7 +126,7 @@ func TestFlutterRun(t *testing.T) {
 	if cmd.Path != "flutter" {
 		t.Errorf("Path = %q，期待 flutter", cmd.Path)
 	}
-	want := []string{"run", "--debug", "-d", "windows"}
+	want := []string{"--no-version-check", "run", "--debug", "-d", "windows"}
 	if !reflect.DeepEqual(cmd.Args, want) {
 		t.Errorf("Args = %#v，期待 %#v", cmd.Args, want)
 	}
@@ -141,7 +141,7 @@ func TestFlutterRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FlutterRun 失敗：%v", err)
 	}
-	wantCustom := []string{"run", "-d", "emulator-5554", "--dart-define=AA=1"}
+	wantCustom := []string{"--no-version-check", "run", "-d", "emulator-5554", "--dart-define=AA=1"}
 	if !reflect.DeepEqual(custom.Steps[0].Cmd.Args, wantCustom) {
 		t.Errorf("自訂參數 = %#v，期待 %#v", custom.Steps[0].Cmd.Args, wantCustom)
 	}

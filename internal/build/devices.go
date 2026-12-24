@@ -22,7 +22,7 @@ type Device struct {
 // 使用人類可讀輸出（`flutter devices`），由 ParseFlutterDevices 解析其
 // 「•」分隔欄位；需要穩定的機器格式時改用 FlutterDevicesMachineArgs。
 func FlutterDevicesArgs() []string {
-	return []string{"devices"}
+	return []string{"--no-version-check", "devices"}
 }
 
 // FlutterDevicesMachineArgs 回傳以 JSON 列出裝置的 argv。
@@ -30,7 +30,7 @@ func FlutterDevicesArgs() []string {
 // `flutter devices --machine` 輸出 JSON 陣列（含 id/name/targetPlatform），
 // 比人類可讀格式穩定；ParseFlutterDevices 會優先嘗試解析此格式。
 func FlutterDevicesMachineArgs() []string {
-	return []string{"devices", "--machine"}
+	return []string{"--no-version-check", "devices", "--machine"}
 }
 
 // flutterDeviceJSON 對應 `flutter devices --machine` 的單筆裝置資料。

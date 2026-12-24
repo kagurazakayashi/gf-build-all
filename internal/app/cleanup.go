@@ -98,9 +98,9 @@ func (a *App) FixPermissions() Result {
 		if err != nil {
 			return failErr(ErrPreflight, "error.invalidConfig", err)
 		}
-		info, statErr := os.Stat(keyPath)
-		if statErr != nil || !info.Mode().IsRegular() {
-			return fail(ErrNotFound, "cleanup.error.noKeyFile", keyPath)
+		canonical, validateErr := validateMasterKeyTarget(keyPath)
+		if validateErr != nil {
+			return fail(ErrNotFound, "cleanup.error.noKeyFile", keyPath+"："+validateErr.Error())
 		}
 		title := a.T("cleanup.title.permission")
 		plan := &build.Plan{
@@ -114,11 +114,11 @@ func (a *App) FixPermissions() Result {
 					if err := ctx.Err(); err != nil {
 						return err
 					}
-					detail, repairErr := repairKeyFilePermissions(keyPath)
+					detail, repairErr := repairKeyPermissionsWithElevation(canonical)
 					if repairErr != nil {
 						return repairErr
 					}
-					emitText(emit, a.T("cleanup.log.permissionFixed", "path", keyPath, "detail", detail))
+					emitText(emit, a.T("cleanup.log.permissionFixed", "path", canonical, "detail", detail))
 					return nil
 				},
 			}},

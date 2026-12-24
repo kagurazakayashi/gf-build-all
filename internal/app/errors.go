@@ -32,6 +32,10 @@ const (
 	ErrBusy ErrorCode = "busy"
 	// ErrPreflight 表示前置檢查失敗（工具缺失、路徑不存在、參數非法）。
 	ErrPreflight ErrorCode = "preflight"
+	// ErrNeedsRepair 表示前置檢查發現本機權限問題，可由內建修復流程處理後重試。
+	ErrNeedsRepair ErrorCode = "needs-repair"
+	// ErrRecovery 表示權限/環境修復流程本身失敗。
+	ErrRecovery ErrorCode = "recovery"
 	// ErrStart 表示行程啟動失敗。
 	ErrStart ErrorCode = "start"
 	// ErrExit 表示行程非零退出。
